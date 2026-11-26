@@ -82,14 +82,14 @@ def _target_weights(cfg: dict) -> pd.Series:
 
 
 def _feature_columns(table: pd.DataFrame, cfg: dict) -> list[str]:
-    """The model inputs: every decision-table column except today's rule and the label.
+    """The model inputs: features.model_inputs if set, else every column except today's rule and the label.
 
-    Inputs:  table, the decision table; cfg, the full config (reads problem.target_column).
+    Inputs:  table, the decision table; cfg, the full config (reads problem.target_column, features.model_inputs).
     Outputs: the feature column names, in table order.
     Why:     the classifier and the RL agent must see exactly the same inputs, so both get them from here.
     """
-    return [name for name in table.columns
-            if name not in (portfolio.RULE_ACTION_COLUMN, cfg["problem"]["target_column"])]
+    return features.model_columns(table.columns, (portfolio.RULE_ACTION_COLUMN, cfg["problem"]["target_column"]),
+                                  cfg.get("features", {}).get("model_inputs"))
 
 
 def _train_and_score(table: pd.DataFrame, cfg: dict) -> tuple:
@@ -103,6 +103,7 @@ def _train_and_score(table: pd.DataFrame, cfg: dict) -> tuple:
     labelled = clean_data.drop_unlabelled_rows(table, target_column)
     train_rows, val_rows, _sealed_test = split.split_by_date(
         labelled, cfg["split"]["train_end"], cfg["split"]["val_end"])
+    train_rows = split.purge_label_overlap(train_rows, portfolio.label_horizon(cfg))
     columns = _feature_columns(table, cfg)
     model = train.train_model(
         train_rows[columns], train_rows[target_column],
@@ -500,8 +501,8 @@ def _positions_action(approved: Pipeline | None, columns: list[str], weights: pd
 
     Inputs:  approved, the model that passed the gate or None; columns, its feature columns; weights, the
              current weights of the positions file; cfg, the full config.
-    Outputs: 0.0, 0.5 or 1.0: the model's action with the 60% fallback to today's rule, or today's rule when no
-             model passed the gate (D8).
+    Outputs: one of portfolio.actions, or today's 0.0 / 1.0: the model's action with the 60% fallback to today's
+             rule, or today's rule when no model passed the gate (D8).
     Why:     the same state the API builds (portfolio.live_state), so the batch answer for a book and the live
              answer for the same book agree. The positions file has no drawdown or weeks since the last
              rebalance, so both start at 0.
@@ -526,7 +527,7 @@ def _write_trades(approved: Pipeline | None, columns: list[str], cfg: dict, path
              data.tickers, positions, target_weights and portfolio.min_trade); paths (positions,
              proposed_portfolio, trades).
     Outputs: True when the positions file exists and both reports were written, False when there is no file.
-    Why:     the desk acts on orders, not on a 0 / 0.5 / 1.0 code; the batch run gives what the API gives.
+    Why:     the desk acts on orders, not on an action code; the batch run gives what the API gives.
     Raises:  ValueError from trades.positions_to_weights (unknown ticker, negative or missing value, total 0)
              and from portfolio.live_state.
     """
@@ -537,7 +538,8 @@ def _write_trades(approved: Pipeline | None, columns: list[str], cfg: dict, path
     weights, total = trades.positions_to_weights(utils.load_csv(paths["positions"]), cfg["data"]["tickers"],
                                                  names["ticker_column"], names["value_column"])
     action = _positions_action(approved, columns, weights, cfg)
-    proposed = trades.proposed_portfolio(weights, _target_weights(cfg).reindex(weights.index), action, total)
+    proposed = trades.proposed_portfolio(weights, _target_weights(cfg).reindex(weights.index), action, total,
+                                         portfolio.defensive_mix(cfg, weights.index))
     utils.save_csv(proposed, paths["proposed_portfolio"])
     utils.save_csv(trades.trade_list(weights, proposed, total, cfg["portfolio"]["min_trade"]), paths["trades"])
     logger.info("Positions in %s: action %.1f, proposed portfolio and trades written", paths["positions"], action)

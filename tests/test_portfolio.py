@@ -451,3 +451,82 @@ def test_unit_live_state_raises(case, overrides, message):
     prices = live_inputs(periods=30) if case == "too little history" else live_inputs()
     with pytest.raises(ValueError, match=message):
         call_live_state(prices, **overrides)
+
+
+# ---------- decision D22: the defensive mix and the label horizon ----------
+
+DEFENSIVE = pd.Series([0.20, 0.10, 0.30, 0.10, 0.30], index=TICKERS)
+
+
+def d22_cfg(horizon: int = 1) -> dict:
+    """make_cfg with the D22 actions, the defensive mix and a label horizon."""
+    cfg = make_cfg()
+    cfg["portfolio"] = {**cfg["portfolio"], "actions": [1.0, 2.0], "defensive": DEFENSIVE.to_dict(),
+                        "reward": {"penalty_lambda": 20.0, "horizon": horizon}}
+    return cfg
+
+
+def test_unit_apply_action_two_moves_fully_to_the_defensive_mix():
+    moved = portfolio.apply_action(TARGET, TARGET, portfolio.DEFENSIVE_ACTION, DEFENSIVE)
+    assert np.allclose(moved, DEFENSIVE)
+    assert moved.sum() == pytest.approx(1.0)
+
+
+def test_unit_apply_action_two_without_a_defensive_mix_raises():
+    with pytest.raises(ValueError, match="defensive mix"):
+        portfolio.apply_action(TARGET, TARGET, portfolio.DEFENSIVE_ACTION)
+
+
+def test_unit_defensive_mix_is_none_unless_action_two_is_configured():
+    assert portfolio.defensive_mix(make_cfg(), TICKERS) is None
+    mix = portfolio.defensive_mix(d22_cfg(), list(reversed(TICKERS)))
+    assert list(mix.index) == list(reversed(TICKERS))
+    assert mix["BIL"] == pytest.approx(0.30)
+
+
+def test_unit_rebalance_cost_of_the_defensive_move_is_the_traded_weight_times_the_rate():
+    cost = portfolio.rebalance_cost(TARGET, TARGET, portfolio.DEFENSIVE_ACTION, AUM, None, COST_CFG, DEFENSIVE)
+    assert cost == pytest.approx(float((DEFENSIVE - TARGET).abs().sum()) * 0.001)
+
+
+def test_unit_execution_schedule_horizon_ends_the_window_later_and_pads_the_end():
+    days = pd.bdate_range("2024-01-01", periods=30)
+    decisions = days[[4, 9, 14, 19, 24]]
+    one = portfolio.execution_schedule(days, decisions)
+    two = portfolio.execution_schedule(days, decisions, horizon=2)
+    assert two["reward_end"].iloc[0] == one["reward_end"].iloc[1]
+    assert two["reward_end"].iloc[-2:].isna().all()
+    longer = portfolio.execution_schedule(days, decisions, horizon=13)
+    assert len(longer) == len(decisions) and longer["reward_end"].isna().all()
+
+
+def test_unit_execution_schedule_rejects_a_horizon_below_one():
+    days = pd.bdate_range("2024-01-01", periods=10)
+    with pytest.raises(ValueError, match="at least 1"):
+        portfolio.execution_schedule(days, days[[4]], horizon=0)
+
+
+def test_unit_label_horizon_defaults_to_one():
+    assert portfolio.label_horizon(make_cfg()) == 1
+    assert portfolio.label_horizon(d22_cfg(horizon=13)) == 13
+    assert portfolio.label_horizon({"portfolio": {}}) == 1
+
+
+def test_integration_simulate_holds_the_defensive_mix_after_action_two():
+    close, volume = make_prices(periods=40)
+    days = close.index
+    daily, decisions = portfolio.simulate(close, volume, pd.DataFrame(index=days), TARGET, lambda row: 2.0,
+                                          str(days[4].date()), str(days[-1].date()), d22_cfg())
+    executed = days[days.get_loc(decisions.index[0]) + 1]
+    weights = daily.loc[executed, [f"w_{t}" for t in TICKERS]].set_axis(TICKERS)
+    assert np.allclose(weights, DEFENSIVE)
+    assert (decisions["action"] == 2.0).all()
+
+
+def test_integration_labels_with_a_horizon_leave_the_last_decisions_unlabelled():
+    close, volume = make_prices(periods=80)
+    table = portfolio.build_decision_table(close, volume, pd.DataFrame(index=close.index), TARGET,
+                                           str(close.index[4].date()), str(close.index[-1].date()), d22_cfg(3))
+    labels = table["best_action"]
+    assert labels.iloc[-3:].isna().all()
+    assert set(labels.dropna()) <= {1.0, 2.0}

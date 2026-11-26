@@ -152,3 +152,24 @@ def test_unit_config_rejects_an_asset_cap_that_cannot_invest_fully(tmp_path):
     cfg["benchmarks"]["max_weight"] = 0.2
     with pytest.raises(ValueError, match=r"benchmarks.max_weight.*0.25"):
         config.load_config(_write(tmp_path / "config.yaml", cfg))
+
+
+@pytest.mark.parametrize("actions", [[], [0.0, 1.5], [True], ["1.0"], [3.0]])
+def test_unit_load_config_rejects_actions_outside_zero_one_and_two(tmp_path, actions):
+    with pytest.raises(ValueError, match="portfolio.actions"):
+        _load_changed(tmp_path, "portfolio", "actions", actions)
+
+
+@pytest.mark.parametrize("defensive", [None, {"SPY": 1.0},
+                                       {"SPY": 0.5, "EFA": 0.1, "IEF": 0.1, "GLD": 0.1, "BIL": 0.1}])
+def test_unit_load_config_checks_the_defensive_mix_when_action_two_is_used(tmp_path, defensive):
+    with pytest.raises(ValueError, match="portfolio.defensive"):
+        _load_changed(tmp_path, "portfolio", "defensive", defensive)
+
+
+@pytest.mark.parametrize("horizon", [0, 1.5, True, "13"])
+def test_unit_load_config_rejects_a_horizon_that_is_not_a_whole_number_of_decisions(tmp_path, horizon):
+    cfg = copy.deepcopy(_valid())
+    cfg["portfolio"]["reward"]["horizon"] = horizon
+    with pytest.raises(ValueError, match="portfolio.reward.horizon"):
+        config.load_config(_write(tmp_path / "config.yaml", cfg))

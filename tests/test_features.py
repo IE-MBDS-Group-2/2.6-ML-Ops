@@ -120,3 +120,16 @@ def test_unit_dates_with_every_feature_skips_the_days_with_a_gap():
     market = pd.DataFrame({"a": [np.nan, 1.0, 2.0], "b": [np.nan, np.nan, 3.0]},
                           index=pd.date_range("2024-01-01", periods=3))
     assert list(features.dates_with_every_feature(market)) == [pd.Timestamp("2024-01-03")]
+
+
+def test_unit_model_columns_keeps_table_order_and_drops_the_excluded():
+    columns = ["w_SPY", "vol_20d_SPY", "drawdown", "rule_action", "best_action"]
+    excluded = ("rule_action", "best_action")
+    assert features.model_columns(columns, excluded, None) == ["w_SPY", "vol_20d_SPY", "drawdown"]
+    assert features.model_columns(columns, excluded, ["drawdown", "vol_20d_SPY"]) == ["vol_20d_SPY", "drawdown"]
+
+
+@pytest.mark.parametrize("inputs", [["vol_20d_XYZ"], ["best_action"]])
+def test_unit_model_columns_rejects_an_unknown_or_excluded_input(inputs):
+    with pytest.raises(ValueError, match="not model inputs"):
+        features.model_columns(["vol_20d_SPY", "best_action"], ("best_action",), inputs)

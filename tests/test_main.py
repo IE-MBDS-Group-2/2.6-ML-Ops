@@ -108,11 +108,11 @@ def test_integration_pipeline_writes_every_output(tmp_path, monkeypatch):
     predictions = pd.read_csv(tmp_path / cfg["paths"]["predictions"])
     assert predictions.columns[0] == "decision_date"
     assert predictions["decision_date"].is_unique
-    assert set(predictions["recommendation"]) <= {0.0, 0.5, 1.0}
+    actions = {float(action) for action in cfg["portfolio"]["actions"]}
+    assert set(predictions["recommendation"]) <= actions | {0.0, 1.0}      # the model's actions, or today's rule
     assert len(predictions) > 20
-    assert list(model.classes_) == [0.0, 1.0] or list(model.classes_) == [0.0, 0.5, 1.0]
-    # 5 weights + 5 drifts + 3 state numbers + 15 market features
-    assert len(model.feature_names_in_) == 28
+    assert set(model.classes_) <= actions
+    assert sorted(model.feature_names_in_) == sorted(cfg["features"]["model_inputs"])     # D22: the risk inputs only
     challengers = pd.read_csv(tmp_path / cfg["paths"]["challengers"])
     assert "current" in set(challengers["rule"])
     assert metrics["challenger"]["name"] in set(challengers["rule"])
@@ -223,6 +223,7 @@ def test_integration_grid_search_reports_trials(tmp_path: Path, monkeypatch) -> 
     cfg = _pipeline_setup(tmp_path, monkeypatch)
     _force_gate(monkeypatch, False)
     cfg["selection"].update(enabled=True, first_train_end="2020-12-31", grid={"C": [.1, 1.]})
+    cfg["portfolio"]["reward"]["horizon"] = 1     # short synthetic history: 13-week labels would empty the windows
     logs = _record(monkeypatch, "log_metrics")
     grid_search = main.selection.grid_search
 

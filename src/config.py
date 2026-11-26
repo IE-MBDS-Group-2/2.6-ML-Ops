@@ -91,6 +91,7 @@ def load_config(path: Path = CONFIG_PATH, *, validate_calculated: bool = True) -
               (params.get("cash_ticker") is not None))
     _check_target_weights(cfg, validate_calculated)
     _check_rebalancing(cfg)
+    _check_actions(cfg)
     _check_rl_seeds(cfg)
     logger.info("Config loaded from %s: %d sections", path, len(cfg))
     return cfg
@@ -255,6 +256,40 @@ def _check_weight_vector(name: str, weights: object, tickers: list[str]) -> None
     total = math.fsum(weights.values())
     if abs(total - 1.0) > WEIGHT_SUM_TOLERANCE:
         raise ValueError(f"{name} sums to {total:.6f}. The weights must sum to 1.")
+
+
+def _is_action(action: object) -> bool:
+    """True for a share of the way back to target (0 to 1) or 2.0, the move to the defensive mix.
+
+    Inputs:  action, one entry of portfolio.actions.
+    Outputs: True or False (booleans and text are never actions).
+    Why:     keeps _check_actions short enough to read at a glance.
+    """
+    if isinstance(action, bool) or not isinstance(action, (int, float)):
+        return False
+    return 0 <= action <= 1 or action == 2
+
+
+def _check_actions(cfg: dict) -> None:
+    """Raise if portfolio.actions, portfolio.defensive or portfolio.reward.horizon cannot work.
+
+    Inputs:  cfg, the full config (reads portfolio and data.tickers).
+    Outputs: None.
+    Why:     decision D22: each action is a share of the way back to target (0 to 1) or 2.0, the move to the
+             defensive mix; that mix must then cover every ticker and sum to 1, and the label horizon is a whole
+             number of decisions.
+    Raises:  ValueError naming the setting and what is allowed.
+    """
+    settings = cfg["portfolio"]
+    actions = settings.get("actions", [])
+    if not actions or not all(_is_action(action) for action in actions):
+        raise ValueError(f"portfolio.actions is {actions!r}. Each action must be between 0 and 1 (share of the way "
+                         "back to target) or 2.0 (move to portfolio.defensive).")
+    if 2 in actions:
+        _check_weight_vector("portfolio.defensive", settings.get("defensive"), cfg["data"]["tickers"])
+    horizon = settings.get("reward", {}).get("horizon", 1)
+    if isinstance(horizon, bool) or not isinstance(horizon, int) or horizon < 1:
+        raise ValueError(f"portfolio.reward.horizon is {horizon!r}. It must be a whole number of decisions, 1 or more.")
 
 
 def _check_rebalancing(cfg: dict) -> None:

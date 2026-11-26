@@ -256,3 +256,13 @@ def test_unit_smart_raises_on_a_model_without_feature_columns():
     close, _ = make_prices()
     with pytest.raises(ValueError, match="feature_names_in_ or feature_columns"):
         resolve("smart", close, make_cfg(), model=object())
+
+
+def test_unit_explain_the_defensive_move_names_the_risk_readings_and_the_human_gate():
+    row = state_row("2024-02-09")
+    row["vol_20d_SPY"], row["ret_12w_SPY"], row["drawdown"] = 0.31, -0.098, -0.042
+    sentence = allocation.explain(row, 2.0, False, make_cfg(band=5))
+    assert sentence == ("Move to the defensive mix: SPY 20-day volatility 31%, 12-week return -9.8%, portfolio 4.2% "
+                        "below its peak. A portfolio manager approves the switch.")
+    bare = allocation.explain(state_row("2024-02-09").drop("drawdown"), 2.0, False, make_cfg(band=5))
+    assert bare == "Move to the defensive mix. A portfolio manager approves the switch."

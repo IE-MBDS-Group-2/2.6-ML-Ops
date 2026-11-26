@@ -33,6 +33,7 @@ from src import config, costs
 
 logger = logging.getLogger(__name__)
 RULE_ACTION_COLUMN = "rule_action"  # today's rule in the decision table; never a model input
+DEFENSIVE_ACTION = 2.0               # decision D22: move fully to portfolio.defensive (0 to 1 = share back to target)
 
 _SUM_TOLERANCE = 1e-9    # target weights must sum to 1 within this
 _TIE_TOLERANCE = 1e-12   # rewards closer than this count as a tie (the smaller action wins)
@@ -95,16 +96,36 @@ def decision_dates(trading_days: pd.DatetimeIndex, start: str, end: str, review:
     return result
 
 
-def apply_action(weights: pd.Series, target: pd.Series, action: float) -> pd.Series:
-    """Move the weights `action` of the way back to target.
+def defensive_mix(cfg: dict, tickers: list[str] | pd.Index) -> pd.Series | None:
+    """The defensive mix in ticker order, or None when the defensive action is not configured.
 
-    Inputs:  weights and target, fractions per ticker; action, 0.0 (do nothing) to 1.0 (fully back to target).
-    Outputs: the new weights, same index as weights. They still sum to 1 when weights and target do.
-    Why:     one formula, weights + action x (target - weights), for every policy.
-    Raises:  ValueError if action is outside [0, 1] (or NaN).
+    Inputs:  cfg, the full config (reads portfolio.actions and portfolio.defensive); tickers, the order wanted.
+    Outputs: a float Series (one weight per ticker, summing to 1), or None.
+    Why:     decision D22: the model may move the whole portfolio to a pre-approved defensive mix, so the simulator,
+             the labels and the API all need the same weights.
     """
+    if DEFENSIVE_ACTION not in [float(action) for action in cfg["portfolio"]["actions"]]:
+        return None
+    return pd.Series(cfg["portfolio"]["defensive"], dtype=float).reindex(list(tickers))
+
+
+def apply_action(weights: pd.Series, target: pd.Series, action: float,
+                 defensive: pd.Series | None = None) -> pd.Series:
+    """Move the weights `action` of the way back to target, or fully to the defensive mix.
+
+    Inputs:  weights and target, fractions per ticker; action, 0.0 (do nothing) to 1.0 (fully back to target), or
+             DEFENSIVE_ACTION (2.0, fully to the defensive mix); defensive, that mix (needed only for 2.0).
+    Outputs: the new weights, same index as weights. They still sum to 1 when weights, target and defensive do.
+    Why:     one formula, weights + share x (goal - weights), for every policy and both goals.
+    Raises:  ValueError if action is not in [0, 1] or 2.0 (or NaN), or 2.0 comes without a defensive mix.
+    """
+    if action == DEFENSIVE_ACTION:
+        if defensive is None:
+            raise ValueError("Action 2.0 moves to the defensive mix, but portfolio.defensive is not configured.")
+        return weights + (defensive.reindex(weights.index) - weights)
     if not 0.0 <= action <= 1.0:
-        raise ValueError(f"action must be between 0 and 1 (share of the way back to target), got {action}.")
+        raise ValueError(f"action must be between 0 and 1 (share of the way back to target) or 2.0 (defensive mix), "
+                         f"got {action}.")
     return weights + action * (target.reindex(weights.index) - weights)
 
 
@@ -126,29 +147,34 @@ def current_rule_action(weights: pd.Series, target: pd.Series, date: pd.Timestam
 
 
 def rebalance_cost(weights: pd.Series, target: pd.Series, action: float, aum: float,
-                   adv: pd.Series | None, cost_cfg: dict) -> float:
+                   adv: pd.Series | None, cost_cfg: dict, defensive: pd.Series | None = None) -> float:
     """Total cost of applying `action`, as a fraction of portfolio value.
 
-    Inputs:  weights and target per ticker; action in [0, 1]; aum, capital in the model portfolio;
-             adv, trailing average daily dollar volume per ticker (or None); cost_cfg, the costs section.
+    Inputs:  weights and target per ticker; action in [0, 1] or 2.0; aum, capital in the model portfolio;
+             adv, trailing average daily dollar volume per ticker (or None); cost_cfg, the costs section;
+             defensive, the defensive mix (needed only for action 2.0).
     Outputs: one float, the sum over ETFs of costs.trade_costs for the weight change.
     Why:     every trade, and the full_rebalance_cost state feature, goes through Miguel's cost model.
     """
-    delta = apply_action(weights, target, action) - weights
+    delta = apply_action(weights, target, action, defensive) - weights
     adv_values = None if adv is None else np.asarray(adv, dtype=float)
     return float(np.sum(costs.trade_costs(delta.to_numpy(), aum, adv_values, cost_cfg)))
 
 
-def execution_schedule(trading_days: pd.DatetimeIndex, decisions: pd.DatetimeIndex) -> pd.DataFrame:
+def execution_schedule(trading_days: pd.DatetimeIndex, decisions: pd.DatetimeIndex, horizon: int = 1) -> pd.DataFrame:
     """For each decision date: when it trades and which days its reward window covers.
 
-    Inputs:  trading_days, the calendar; decisions, from decision_dates (each must be a trading day).
+    Inputs:  trading_days, the calendar; decisions, from decision_dates (each must be a trading day); horizon,
+             how many decisions ahead the reward window ends (portfolio.reward.horizon; 1 = the next decision).
     Outputs: a frame indexed by decision_date with execution_date (next trading day), reward_start (the day
-             after execution) and reward_end (the next decision's execution day). NaT where the data ends.
+             after execution) and reward_end (the execution day `horizon` decisions later). NaT where the data
+             ends.
     Why:     the README timing rule in one place, so simulate and the labels cannot disagree, and the
              "no gaps, no overlaps" rule can be tested directly.
-    Raises:  ValueError if a decision date is not in trading_days.
+    Raises:  ValueError if a decision date is not in trading_days, or horizon is below 1.
     """
+    if horizon < 1:
+        raise ValueError(f"The reward horizon must be at least 1 decision, got {horizon}.")
     days = pd.DatetimeIndex(trading_days)
     decisions = pd.DatetimeIndex(decisions)
     positions = days.get_indexer(decisions)
@@ -161,7 +187,7 @@ def execution_schedule(trading_days: pd.DatetimeIndex, decisions: pd.DatetimeInd
         {
             "execution_date": execution,
             "reward_start": padded[positions + 2],
-            "reward_end": execution[1:].append(pd.DatetimeIndex([pd.NaT])),
+            "reward_end": execution[horizon:].append(pd.DatetimeIndex([pd.NaT] * min(horizon, len(execution)))),
         },
         index=decisions,
     )
@@ -235,7 +261,8 @@ def _prepare_run(prices: tuple[pd.DataFrame, pd.DataFrame], market_features: pd.
 
     Inputs:  prices, (close_wide, volume_wide); market_features (date x feature); target weights;
              period, (start, end) as YYYY-MM-DD; cfg, the full config (reads rebalancing, costs, problem).
-    Outputs: a dict with target, days, decisions, id_column, to_execute (execution day -> decision day),
+    Outputs: a dict with target, defensive (the D22 mix or None), days, decisions, id_column, to_execute
+             (execution day -> decision day),
              returns, adv and market (market features on the decision dates).
     Why:     keeps the daily loop in simulate short and puts the one-off set-up in a single place.
     """
@@ -248,6 +275,7 @@ def _prepare_run(prices: tuple[pd.DataFrame, pd.DataFrame], market_features: pd.
     window = cfg["costs"]["slippage"]["adv_window"]
     return {
         "target": target.reindex(tickers),
+        "defensive": defensive_mix(cfg, tickers),
         "days": days,
         "decisions": decisions,
         "id_column": _problem_column(cfg, "id_column"),
@@ -271,16 +299,19 @@ def _grow(book: dict, day_returns: pd.Series) -> None:
     book["value"] *= growth
 
 
-def _trade(book: dict, target: pd.Series, action: float, adv_row: pd.Series, cost_cfg: dict) -> float:
+def _trade(book: dict, goals: tuple[pd.Series, pd.Series | None], action: float, adv_row: pd.Series,
+           cost_cfg: dict) -> float:
     """Execute an action at today's close: pay the cost out of the value, then move the weights.
 
-    Inputs:  book, the running state; target weights; action in [0, 1]; adv_row, average daily dollar volume
-             per ticker on the decision day; cost_cfg, the costs section (reads aum and the cost model).
+    Inputs:  book, the running state; goals, (target weights, defensive mix or None); action in [0, 1] or 2.0;
+             adv_row, average daily dollar volume per ticker on the decision day; cost_cfg, the costs section
+             (reads aum and the cost model).
     Outputs: the cost paid, as a fraction of portfolio value; book is updated in place.
     Why:     every trade is charged by the same cost model, whichever policy asked for it.
     """
-    cost = rebalance_cost(book["weights"], target, action, cost_cfg["aum"], adv_row, cost_cfg)
-    book["weights"] = apply_action(book["weights"], target, action)
+    target, defensive = goals
+    cost = rebalance_cost(book["weights"], target, action, cost_cfg["aum"], adv_row, cost_cfg, defensive)
+    book["weights"] = apply_action(book["weights"], target, action, defensive)
     book["value"] *= 1.0 - cost
     return cost
 
@@ -331,7 +362,8 @@ def simulate(close_wide: pd.DataFrame, volume_wide: pd.DataFrame, market_feature
     """Run any policy through the README timing rule and trading costs.
 
     Inputs:  close_wide, volume_wide (date x ticker); market_features (date x feature, may have no columns);
-             target weights; policy, a function state_row -> action in [0, 1]; start and end (YYYY-MM-DD);
+             target weights; policy, a function state_row -> action (0 to 1, or 2.0 for the defensive mix);
+             start and end (YYYY-MM-DD);
              cfg, the full config (reads costs: aum, model, rates and slippage.adv_window).
     Outputs: daily frame indexed by date: value (starts at 1.0), cost_paid, w_<T> after any trade;
              decision frame indexed by decision_date: the state features, market features and the action.
@@ -348,8 +380,8 @@ def simulate(close_wide: pd.DataFrame, volume_wide: pd.DataFrame, market_feature
             _grow(book, run["returns"].loc[day])
         decided_on = run["to_execute"].get(day)
         if decided_on is not None:
-            cost = _trade(book, run["target"], book["actions"][decided_on], run["adv"].loc[decided_on],
-                          cfg["costs"])
+            cost = _trade(book, (run["target"], run["defensive"]), book["actions"][decided_on],
+                          run["adv"].loc[decided_on], cfg["costs"])
         book["peak"] = max(book["peak"], book["value"])
         daily_rows.append({"value": book["value"], "cost_paid": cost,
                            **{f"w_{ticker}": book["weights"][ticker] for ticker in run["target"].index}})
@@ -401,13 +433,15 @@ def _window_start(state: dict, pre_block: pd.DataFrame) -> dict:
 def _reward(start: dict, action: float, window: pd.DataFrame, target: pd.Series, cfg: dict) -> float:
     """reward = window return - cost - penalty_lambda x increase in drawdown during the window.
 
-    Inputs:  start, the state at the trade (from _window_start); action in [0, 1]; window, daily returns on the
-             reward window; target weights; cfg, the full config (reads costs and portfolio.reward).
+    Inputs:  start, the state at the trade (from _window_start); action in [0, 1] or 2.0; window, daily returns on
+             the reward window; target weights; cfg, the full config (reads costs, portfolio.reward and, for 2.0,
+             portfolio.defensive).
     Outputs: the reward, as a float.
     Why:     one reward function scores the labels and the reinforcement learning agent alike.
     """
-    cost = rebalance_cost(start["weights"], target, action, cfg["costs"]["aum"], start["adv"], cfg["costs"])
-    growth, _ = _hold(apply_action(start["weights"], target, action), window)
+    defensive = defensive_mix(cfg, target.index)
+    cost = rebalance_cost(start["weights"], target, action, cfg["costs"]["aum"], start["adv"], cfg["costs"], defensive)
+    growth, _ = _hold(apply_action(start["weights"], target, action, defensive), window)
     values = start["value"] * (1.0 - cost) * growth
     drawdown = values / np.maximum(start["peak"], values.cummax()) - 1.0
     deeper = max(0.0, start["drawdown"] - float(drawdown.min()))
@@ -430,12 +464,24 @@ def _label(start: dict, window: pd.DataFrame, target: pd.Series, cfg: dict) -> f
     return best_action
 
 
+def label_horizon(cfg: dict) -> int:
+    """How many decisions ahead a label's reward window reaches (portfolio.reward.horizon, default 1).
+
+    Inputs:  cfg, the full config.
+    Outputs: an int, at least 1.
+    Why:     decision D22: a drawdown is a regime that lasts weeks, so the label looks several decisions ahead;
+             the labels, the walk-forward gap and the tests read it from one place.
+    """
+    return int(cfg["portfolio"].get("reward", {}).get("horizon", 1))
+
+
 def _decision_windows(daily: pd.DataFrame, decisions: pd.DataFrame, close_wide: pd.DataFrame,
-                      volume_wide: pd.DataFrame, target: pd.Series,
-                      cfg: dict) -> Iterator[tuple[pd.Timestamp, dict, pd.DataFrame]]:
+                      volume_wide: pd.DataFrame, target: pd.Series, cfg: dict,
+                      horizon: int = 1) -> Iterator[tuple[pd.Timestamp, dict, pd.DataFrame]]:
     """Walk through the decisions that have a full reward window.
 
-    Inputs:  daily and decisions, the two frames from simulate; close_wide, volume_wide; target; cfg.
+    Inputs:  daily and decisions, the two frames from simulate; close_wide, volume_wide; target; cfg; horizon,
+             decisions ahead the window ends (labels: label_horizon(cfg); the agent's rewards: 1).
     Outputs: yields (decision date, state at the trade, reward-window returns) for each such decision.
     Why:     the labels and the rewards an agent learns from are measured on exactly the same windows.
     """
@@ -444,7 +490,7 @@ def _decision_windows(daily: pd.DataFrame, decisions: pd.DataFrame, close_wide: 
                                             cfg["costs"]["slippage"]["adv_window"])
     peaks = daily["value"].cummax()
     weight_columns = [f"w_{ticker}" for ticker in target.index]
-    for decided, when in execution_schedule(daily.index, decisions.index).dropna().iterrows():
+    for decided, when in execution_schedule(daily.index, decisions.index, horizon).dropna().iterrows():
         state = {"weights": decisions.loc[decided, weight_columns].set_axis(target.index).astype(float),
                  "value": daily.at[decided, "value"], "peak": peaks.at[decided], "adv": adv.loc[decided]}
         start = _window_start(state, returns.loc[decided:when["execution_date"]].iloc[1:])
@@ -460,7 +506,8 @@ def _labels(daily: pd.DataFrame, decisions: pd.DataFrame, close_wide: pd.DataFra
     Why:     the label column of the decision table, built on the windows the rewards also use.
     """
     labels = pd.Series(np.nan, index=decisions.index, name=_problem_column(cfg, "target_column"))
-    for decided, start, window in _decision_windows(daily, decisions, close_wide, volume_wide, target, cfg):
+    for decided, start, window in _decision_windows(daily, decisions, close_wide, volume_wide, target, cfg,
+                                                    label_horizon(cfg)):
         labels.loc[decided] = _label(start, window, target, cfg)
     return labels
 

@@ -29,7 +29,8 @@ Columns and units used everywhere:
 - `date`: datetime.
 - `ticker`: one of the config tickers.
 - Weights and costs: fractions of portfolio value.
-- Actions: `0.0`, `0.5`, `1.0`, the share of the way back to target.
+- Actions: `0.0` to `1.0`, the share of the way back to target; `2.0`, move fully to `portfolio.defensive` (D22). The
+  shipped `portfolio.actions` is `[1.0, 2.0]`.
 
 Every module starts like this:
 
@@ -167,9 +168,10 @@ def build_decision_table(close_wide, volume_wide, market_features, target, start
   - `weeks_since_rebalance`;
   - `full_rebalance_cost` (`costs.trade_costs(target − w).sum()`).
 - `build_decision_table`: runs `simulate` with the current rule as the policy. For every decision row it also tries
-  all 3 actions one window ahead from that state, with reward = window return − costs − `penalty_lambda` × increase
-  in drawdown. The label `best_action` is the argmax; ties go to the smaller action. The last Friday has no full
-  window, so its label is NaN, and `main` drops it for training.
+  every configured action from that state over the next `portfolio.reward.horizon` decisions (D22: 13), with
+  reward = window return − costs − `penalty_lambda` × increase in drawdown. The label `best_action` is the argmax;
+  ties go to the smaller action. The last `horizon` Fridays have no full window, so their labels are NaN, and `main`
+  drops them for training (and drops the last `horizon` training rows, whose windows reach into validation).
 
 Tests (they are the README's own):
 - the first reward date is after the execution date;
