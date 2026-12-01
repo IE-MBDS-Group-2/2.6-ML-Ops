@@ -23,17 +23,17 @@ stages:
     outs:
     - path: data/processed/clean.csv
       hash: md5
-      md5: 817d97c74ca1ac3afc1828ac81645cdc
-      size: 991179
+      md5: ad88d7774237021727f8447d6539a47c
+      size: 967783
     - path: models/model.joblib
       hash: md5
-      md5: 837aaf7e53b5b257181377c6c45a572e
+      md5: 236696da0a2b101ae33fe34dc91de99a
       size: 3294
     - path: reports/metrics.json
       hash: md5
-      md5: 73e16541f5f957580b4d79172442c03c
-      size: 4852
+      md5: 89b836179a32d9a1ad96ffa397220269
+      size: 4715
     - path: reports/predictions.csv
       hash: md5
-      md5: 2017281929582223610fb8c1ff4c5cf7
-      size: 2336
+      md5: 4b8235dece44850ba80bfe40a61cc706
+      size: 2284
