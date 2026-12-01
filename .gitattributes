@@ -1,0 +1,4 @@
+# DVC hashes src/ and config.yaml file by file, so their line endings must be the same on every machine
+# (dvc.lock is checked in CI on Linux). Without this, a Windows checkout (core.autocrlf) gives a different hash.
+src/** text eol=lf
+config.yaml text eol=lf
