@@ -545,6 +545,7 @@ Pilot A, and the data under version control.
 ### [1.1.1] - to come
 #### Fixed
 - A missing `prod` alias now builds the rule-only image and the service serves today's rule, instead of failing the release. wandb reports that case as a `CommError`, and v1.1.0 only handled a `ValueError`.
+- A misspelt entity or model name still fails the release: on that message the fetch asks W&B whether the model collection exists, and only an existing collection means "no prod model".
 
 ### [1.1.0] - 2026-12-01
 Stage 3, and the finding: timing is the wrong lever. The gate rejected the Stage 2 timing model (-0.047), so the service serves today's rule. The v1.1.0 deploy failed at the model fetch (the bug fixed in v1.1.1), so no v1.1.0 image was published and the live service stayed on the v1.1.0-rc1 image.
