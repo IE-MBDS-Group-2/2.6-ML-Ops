@@ -93,13 +93,15 @@ rebalancing:                     # DECISION D17/D19: how the user wants to rebal
   tolerance_band: 5              # percentage points away from target (used by the band methods)
 
 portfolio:
-  actions: [0.0, 0.5, 1.0]       # share of the way back to target
+  actions: [1.0, 2.0]            # DECISION D22: 1 = fully back to target, 2 = fully to the defensive mix
+  defensive: {SPY: 0.20, EFA: 0.10, IEF: 0.30, GLD: 0.10, BIL: 0.30}   # DECISION D22: equities 60% -> 30%, cash-led
   first_decision_date: "2007-09-07"   # first Friday after warm-up; train includes 2008
   current_rule:                  # today's process, the baseline every result is compared with
     drift_band: 0.05             # DECISION D1: absolute percentage points
     quarter_months: [1, 4, 7, 10]   # first Friday of these months
   reward:
-    penalty_lambda: 1.0          # DECISION D1: x increase in drawdown during the window
+    penalty_lambda: 20.0         # DECISION D22 (was 1.0, D1): x increase in drawdown during the window
+    horizon: 13                  # DECISION D22: the label looks 13 decisions (weeks) ahead
   min_trade: 0.0                 # DECISION D1: none in Stage 2
 
 problem:
@@ -119,6 +121,8 @@ split:                           # DECISION D3: by date; test stays sealed
 features:
   return_weeks: [4, 12]
   vol_days: 20
+  # DECISION D22: the model reads only these risk inputs (chosen on the train years by walk-forward)
+  model_inputs: [vol_20d_SPY, vol_20d_EFA, ret_12w_SPY, ret_12w_EFA, drawdown]
 
 model:                           # DECISION D5
   type: "classifier"             # DECISION D18: classifier | fitted_q (the reinforcement learning agent)

@@ -177,3 +177,24 @@ def get_feature_preprocessor(numeric_columns: list[str]) -> compose.ColumnTransf
     )
     logger.info("Created unfitted preprocessor for %d numeric columns", len(numeric_columns))
     return recipe
+
+
+def model_columns(columns: list[str] | pd.Index, excluded: tuple[str, ...],
+                  model_inputs: list[str] | None) -> list[str]:
+    """The model's input columns: every column except the excluded ones, or only features.model_inputs if set.
+
+    Inputs:  columns, the decision table's columns in table order; excluded, columns that are never inputs (the
+             label and today's rule); model_inputs, the configured list (features.model_inputs) or None for all.
+    Outputs: the input column names, in table order.
+    Why:     decision D22: the risk model reads a few volatility and trend inputs; training, walk-forward selection
+             and serving must use the same list, so all of them ask this one function.
+    Raises:  ValueError if a configured input is not a column, or is one of the excluded columns.
+    """
+    available = [name for name in columns if name not in excluded]
+    if model_inputs is None:
+        return available
+    unknown = [name for name in model_inputs if name not in available]
+    if unknown:
+        raise ValueError(f"features.model_inputs names {unknown}, which are not model inputs in the decision table. "
+                         f"Choose from: {available}.")
+    return [name for name in available if name in model_inputs]

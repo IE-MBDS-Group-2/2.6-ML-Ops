@@ -171,9 +171,9 @@ def _prepare_window(table: pd.DataFrame, market_data: tuple, cfg: dict, dates: t
     train_dates, score_dates = dates
     table, settings = _window_target(table, market_data, cfg, train_dates)
     calendar = market_data[0].loc[:cfg["split"]["train_end"]].index
-    columns = table.columns.drop([cfg["problem"]["target_column"], portfolio.RULE_ACTION_COLUMN],
-                                 errors="ignore").tolist()
-    reward_end = portfolio.execution_schedule(calendar, table.index)["reward_end"]
+    columns = features.model_columns(table.columns, (cfg["problem"]["target_column"], portfolio.RULE_ACTION_COLUMN),
+                                     cfg.get("features", {}).get("model_inputs"))
+    reward_end = portfolio.execution_schedule(calendar, table.index, portfolio.label_horizon(cfg))["reward_end"]
     eligible = table.index.isin(train_dates) & reward_end.lt(score_dates[0])
     return table.loc[eligible], settings, columns, score_dates
 

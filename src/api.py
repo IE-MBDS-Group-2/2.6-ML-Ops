@@ -5,8 +5,9 @@ Purpose   Answer one portfolio's question live: given its positions and recent p
           which trades get there
 Input     POST /predict: as_of, positions, drawdown, weeks_since_rebalance, prices (D9), and the optional
           choices target_method, rebalancing_method, portfolio_id
-Output    The recommendation (0.0, 0.5 or 1.0), whether today's rule decided (fallback), one plain-words reason,
-          the proposed portfolio and the trade list; GET /health says whether a model is loaded
+Output    The recommendation (1.0 = rebalance to target, 2.0 = move to the defensive mix; today's rule: 0.0 or 1.0),
+          whether today's rule decided (fallback), one plain-words reason, the proposed portfolio and the trade
+          list; GET /health says whether a model is loaded
 Run       uvicorn src.api:app   (then open /docs)
 Calls     trades, clean_data, validate, features, portfolio.live_state, allocation, infer, tracking, utils
 
@@ -444,7 +445,8 @@ def recommend(body: PredictRequest, model: Pipeline | None, model_version: str, 
     target = allocation.stored_target(body.target_method.value, cfg)
     state = portfolio.live_state(*prices, weights, body.drawdown, body.weeks_since_rebalance, target, cfg)
     decision = _target_decision(method, model, state, prices[0], target, body.target_method.value, cfg)
-    proposed = trades.proposed_portfolio(weights, target, decision["recommendation"], total)
+    proposed = trades.proposed_portfolio(weights, target, decision["recommendation"], total,
+                                         portfolio.defensive_mix(cfg, weights.index))
     orders = trades.trade_list(weights, proposed, total, cfg["portfolio"]["min_trade"])
     return PredictResponse(
         as_of=body.as_of, portfolio_id=body.portfolio_id, **decision,

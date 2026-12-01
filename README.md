@@ -153,21 +153,80 @@ Added in Stage 3. The business case above is unchanged, as submitted. This part 
 | 13. Daily or weekly challengers; project name | **Open** |
 | 14. Three actions or two | **Answered:** on the train years (643 weeks) the best action is no trade 55.4% and full rebalance 44.6%; the half step is never best (0.0%). Validation (104 weeks): 51.0% / 49.0% / 0.0% |
 
+### Stage 3 finding and the pilot (decision D22, 26 Nov 2026)
+Added after the tables above. The business case, the metric, the 0.20 threshold and the data split are unchanged. This part tells what Stage 3 found and the pilot that follows from it.
+
+**The finding: timing is the wrong lever.** The original design gave the model one tool: decide *when* to move back to the fixed approved mix. The gate rejected that model (-0.047: a 4.7% deeper worst loss than today's rule), and a perfect-hindsight agent with the same tool improves the worst loss by only 0.0044. Drawdown risk is not managed by when the portfolio is rebalanced; it is managed by how much risk the portfolio holds. The gate did its job: it kept a model that would have made losses worse away from the desk.
+
+**The pilot: the lever the desk actually uses.** Portfolio managers manage drawdowns by de-risking within the mandate when markets turn. The pilot gives the model that lever and keeps the same target:
+
+- **Actions:** each week, rebalance fully to the approved mix (1.0) or move fully to a committee-approved defensive mix (2.0): SPY 20%, EFA 10%, IEF 30%, GLD 10%, BIL 30% (equities from 60% to 30%). "No trade" and the half step are no longer model actions; today's rule still uses them.
+- **Why cash-led:** in a rate shock (late 2016 inside the train years, 2022 in the test years) bonds fall with equities. A bond-heavy defensive mix was tried first and lost in 2016.
+- **Scope:** one mandate that has approved the 30% to 60% equity band. A portfolio manager approves every switch; the API's reason names the risk readings the model reacted to.
+- **Label:** the best action over the next 13 weeks (`portfolio.reward.horizon`), with `penalty_lambda` raised from 1 to 20 so that new drops below the previous high dominate the reward. One-week labels turned out to be noise. The last 13 training decisions are dropped because their labels reach into validation.
+- **Inputs:** five risk readings (`features.model_inputs`): SPY and EFA 20-day volatility, SPY and EFA 12-week return, and the portfolio's drop from its peak.
+
+**How it was chosen.** Every setting was chosen on the train years only, by walk-forward (seven yearly blocks, 2013 to 2019, each scored by a model trained on the years before it). The rule: the highest median `max_drawdown_reduction`, with no year below -0.05.
+
+| Candidate (train years, walk-forward) | Median | Worst year |
+| --- | --- | --- |
+| Three actions (no trade, rebalance, defensive), one-week label, `penalty_lambda` 1, all inputs, bond-heavy mix | +0.003 | -0.342 |
+| Same with a 4, 8 or 13-week label | -0.019 to -0.066 | down to -0.554 |
+| Rebalance or defensive, `penalty_lambda` 5 or 20, 4 or 13 weeks, all inputs, bond-heavy mix | +0.003 to +0.100 | -0.342 at best |
+| Rebalance or defensive, `penalty_lambda` 20, 13 weeks, cash-led mix, two volatility inputs | +0.103 | -0.097 |
+| **Rebalance or defensive, `penalty_lambda` 20, 13 weeks, cash-led mix, five risk inputs (chosen)** | **+0.131** | **-0.012** |
+| Same with `penalty_lambda` 5 and 4 weeks | +0.006 to +0.031 | -0.158 at worst |
+
+**What we looked at, and when.** Validation was run twice: first for a three-action version with a one-week label (-0.017, gate not met), which is why longer horizons were tried, then once for the chosen settings. Passing the gate triggered the one-time test audit on 2022 to 2025. No setting was changed after either result.
+
+**Results** (one run of `python -m src.main` on the official snapshot):
+
+| | Today's rule | Pilot model |
+| --- | --- | --- |
+| Validation 2020 to 2021: max drawdown | -18.7% | **-9.7%** |
+| Validation: `max_drawdown_reduction` | | **0.48, gate met** |
+| Validation: annual return | 13.7% | 7.9% |
+| Validation: annual trading cost | 0.025% | 0.15% |
+| Test 2022 to 2025 (audit, run once): max drawdown | -20.1% | -16.5% |
+| Test: `max_drawdown_reduction` | | 0.18, below 0.20 |
+| Test: annual return | 7.8% | 5.8% |
+| Test: annual trading cost | 0.01% | 0.58% |
+
+- **All three guards fail** on validation: return shortfall 0.058 (limit 0.0025), cost ratio 5.9 (limit 2.0), tracking error 0.066 (limit 0.012).
+- **The release decision on the test years is "do not release"**, for four reasons: the gate on test (0.18), return shortfall 0.020, cost ratio 39.2 and tracking error 0.033.
+- **It behaves like insurance, mostly by holding less equity.** 87% of the training labels are "defensive", so the model is defensive much of the time. It halved the worst loss in the COVID crash and cut it by 18% on 2022 to 2025, for 2 to 6 points of return a year.
+- **A simple rule does almost as well.** Going defensive whenever SPY's 20-day volatility is above its 60th percentile on the train years gives +0.47, +0.38 and +0.61 in 2009, 2010 and 2011, +0.23 in 2018, and close to 0 in calm years (worst -0.02). It is the challenger any future model must beat.
+
+**Why it ships as a pilot.** The course gate is the validation gate, and it is met, so the model is saved, registered and can carry the `prod` alias. The test audit and the guards say it is not ready to replace today's rule across the firm, and we do not claim that. The business decision is narrower: run it on one mandate, with a manager approving every switch, and decide after the pilot whether the protection is worth the return given up. The release decision is advisory for this pilot; v1.1.0 (today's rule) stays one rollback away.
+
+**What we do not claim.** Not better risk-adjusted return (the test Sharpe is lower: 0.61 against 0.72), not a market forecast, not autonomous trading, and not a result on any hedge other than the five ETFs.
+
+**Next: pilot B, an optimizer within approved bands.** In a standalone simulation on the train years (not this pipeline, and with the volatility rule above as the "when"), letting an optimizer choose the defensive mix inside committee-approved bands (SPY 15 to 40%, EFA 5 to 20%, IEF 20 to 50%, GLD 0 to 15%, cash 0 to 30%) did better than the fixed mix:
+
+| 2008 to 2019, standalone simulation | Worst loss reduction | Annual return |
+| --- | --- | --- |
+| Today's rule | | 6.3% |
+| Fixed cash-led mix (pilot A) | 0.48 | 5.9% |
+| Risk parity within bands | 0.60 | 6.4% |
+| Minimum variance within bands | 0.67 | 5.4% |
+
+Both optimizers hold 45% to 48% in IEF when defensive, and the train years were years of falling rates, which flatter bonds. So pilot B would run in shadow (logged next to pilot A, never acted on) with a duration cap, and replace pilot A only after it beats it through the same gate.
+
 ---
 
 # 2.6-ML-Ops
 
 ## Project
-Weekly rebalancing advice for a balanced 5-ETF portfolio (SPY, EFA, IEF, GLD, BIL). A classifier predicts the best action each Friday: move 0%, 50% or 100% of the way back to the target weights. If the model is unsure, today's rule applies instead.
+Weekly rebalancing advice for a balanced 5-ETF portfolio (SPY, EFA, IEF, GLD, BIL). A classifier recommends each Friday whether to rebalance to the approved mix or to move to a committee-approved defensive mix (decision D22, a pilot for one mandate; a portfolio manager approves every switch). If the model is unsure, today's rule applies instead.
 
-The Stage 2 quality gate is `max_drawdown_reduction >= 0.20` on validation (2020 to 2021). On the current data the gate is not met (see section 1).
+The quality gate is `max_drawdown_reduction >= 0.20` on validation (2020 to 2021). The Stage 2 timing model does not meet it; the D22 pilot model does (0.48), at a cost in return. See "Stage 3 finding and the pilot" in section 1.
 
 ## Model card
 
 ### Purpose and users
-At each review (weekly by default) the model recommends one of three actions for the balanced 5-ETF portfolio: leave it (0.0), rebalance halfway back to target (0.5) or rebalance fully (1.0). Portfolio managers decide and approve every trade. The quant analyst runs the weekly batch and watches the model. The Investment Committee approves large changes. These roles are assumptions of the business case.
+At each review (weekly by default) the pilot model (decision D22) recommends one of two actions for the balanced 5-ETF portfolio: rebalance fully to the approved mix (1.0) or move fully to the committee-approved defensive mix (2.0). The Stage 2 model chose among leave it (0.0), rebalance halfway (0.5) and rebalance fully (1.0). Portfolio managers decide and approve every trade. The quant analyst runs the weekly batch and watches the model. The Investment Committee approves large changes. These roles are assumptions of the business case.
 
-The model only decides *when and how much* to return to targets that the fund sets. It does not choose the targets or the assets, and it is not tactical allocation. It is not meant for other tickers or portfolios, for use without human approval, or for real money: the client is hypothetical.
+The model only decides *when* to de-risk to a mix the committee approved. It does not choose the targets, the defensive mix or the assets; that de-risking is a narrow, pre-approved form of tactical allocation, run as a pilot on one mandate. It is not meant for other tickers or portfolios, for use without human approval, or for real money: the client is hypothetical.
 
 ### Data
 | Item | Value |
@@ -184,8 +243,8 @@ A new download gives slightly different prices and so a different checksum. Use 
 ### Model and features
 - **Default model** (`model.type: classifier`): a multinomial logistic regression with balanced class weights and a fixed seed (42). It is fast, repeatable and easy to explain to a portfolio manager. Balanced weights stop it defaulting to the most common action.
 - **Challenger** (`model.type: fitted_q`): a reinforcement learning agent (fitted Q iteration, scikit-learn only). It is meant to go through the same gate as the classifier. `main.py` runs it when `model.type` is `fitted_q`, or reports it next to the classifier when `rl.enabled` is true (#102). The shipped setting is `classifier`.
-- **Inputs**, all known at the close of the review day: for each ETF the current weight and its drift from target, plus the 4-week and 12-week return and the 20-day volatility; for the portfolio the drop since its last high, the weeks since the last rebalance and the estimated cost of a full rebalance.
-- **What it learns**: the action with the best reward for the coming window. Reward = the window's portfolio return, minus 0.1% of the value traded, minus a penalty for new drops below the previous high.
+- **Inputs** (`features.model_inputs`, decision D22), all known at the close of the review day: SPY and EFA 20-day volatility, SPY and EFA 12-week return, and the portfolio's drop since its last high. The decision table still holds every state column (weights, drift, 4-week returns, weeks since rebalance, cost of a full rebalance); the Stage 2 model used them all.
+- **What it learns**: the action with the best reward over the next 13 weeks (`portfolio.reward.horizon`). Reward = that window's portfolio return, minus 0.1% of the value traded, minus 20 times (`penalty_lambda`) the new drop below the previous high. Stage 2 used one week and a penalty of 1.
 - **Fallback**: if the model's probability for its preferred action is below 60%, or an input is missing, today's rule applies instead.
 
 ### Calculated allocation targets
@@ -222,8 +281,10 @@ A model is only saved, registered and served if `max_drawdown_reduction >= 0.20`
 | Today's rule | -18.7% |
 | Stage 2 classifier | -19.6% |
 | `max_drawdown_reduction` | **-0.047, gate NOT met** (needs 0.20 or more) |
+| D22 pilot model (two actions, 13-week label, five risk inputs) | -9.7% |
+| `max_drawdown_reduction` | **0.48, gate met** |
 
-So the Stage 2 classifier is not saved, not registered and not shipped. Until a model passes, the live service answers with today's rule and says so in its reply. We report this result as it is and do not tune the model on the validation years until it passes. Stage 3 adds the reinforcement learning agent, simple-rule challengers and benchmark portfolios, and a release decision on 2022 to 2025 that runs once.
+The Stage 2 classifier is not saved, not registered and not shipped. The D22 pilot model is: its guards, the test audit and how it was chosen are in section 1, "Stage 3 finding and the pilot". Without a model that passed, the live service answers with today's rule and says so in its reply (release v1.1.0). We did not tune the Stage 2 model on the validation years; the pilot changed the decision the model makes, chose every setting on the train years, and discloses each look at validation and test. Stage 3 adds the reinforcement learning agent, simple-rule challengers and benchmark portfolios, and a release decision on 2022 to 2025 that runs once.
 
 ### Why the label serves the gate
 The gate asks for one thing: on validation (2020 to 2021) the model's maximum drawdown must be at least 20% smaller than today's rule (`max_drawdown_reduction >= 0.20`). The label is chosen to push in that direction, and it is worth saying how far it can.
@@ -232,6 +293,7 @@ The gate asks for one thing: on validation (2020 to 2021) the model's maximum dr
 - **The gap.** The label is picked one week at a time, while maximum drawdown belongs to the whole path. A week that makes no new low gives no drawdown signal at all, and the label there is decided by return and cost alone. The label is therefore a proxy for the gate's measure, not the measure itself.
 - **How the proxy was tested.** First, the perfect-hindsight ceiling: an agent that knows the future reduces maximum drawdown by only 0.0044 on 2007 to 2021, so no model that only chooses among the three rebalancing actions can reach 0.20. The limit is the action space, not the model. Second, the reinforcement learning agent, which optimises several weeks at once instead of one: median of 5 seeds +0.019 on validation, best seed +0.024. Third, the gate itself blocks every model, so today's rule serves (decision D8). That is the design working as intended, and we report it as it is.
 - **What would close the gap.** Actions that can change the mix itself (dynamic weights within a mandate band), and a gate chosen on the training years instead of fixed in advance. More than three actions is the first step under "A stronger agent" in [Future work](#future-work); the other two come after it.
+- **What the pilot changed (D22).** It closes the first two gaps above and keeps the gate as it is. The new action changes how much risk the portfolio holds, which can move the worst loss. The label looks 13 weeks ahead, so it sees a drawdown as the multi-week episode it is. A penalty of 20 makes new lows dominate the reward, so the label is close to "which action avoids the deeper fall". The gate is then met on validation (0.48); the test audit (0.18) and the return given up are reported next to it.
 
 The metric (`max_drawdown_reduction`), the threshold (0.20) and the direction (at least, on validation) are the same here, in `TEAM_BRIEF.md` and in `config.yaml` (`quality_gate`).
 
@@ -252,7 +314,9 @@ Train years only, shipped settings; each year scored by a model trained on the y
 ### Known limits
 - **Little evidence.** Validation contains the COVID crash, one stress episode, and there are only about 950 weekly decisions in total (estimate).
 - **Flat costs.** Trading costs are a flat 0.1% of the value traded. Commission, slippage and market impact are a sensitivity check, not the default.
-- **The half step never wins.** On the train years the best action is no trade 55.4% and full rebalance 44.6% of the time, and the half step 0.0%; on validation 51.0%, 49.0% and 0.0%.
+- **The half step never wins.** On the train years the best action is no trade 55.4% and full rebalance 44.6% of the time, and the half step 0.0%; on validation 51.0%, 49.0% and 0.0%. The D22 pilot drops it.
+- **The pilot is insurance, not skill.** 87% of its training labels are "defensive"; it gives up 2 to 6 points of annual return, trades more than today's rule, fails all three guards and scores 0.18 on the test audit. It is a pilot on one mandate, not a replacement for today's rule.
+- **Rates.** The defensive mix holds 30% IEF. In a year like 2022, when bonds and equities fall together, that part does not protect.
 - **"Confidence" is a probability**, the model's probability for its preferred action. It is not a calibrated confidence.
 - **Narrow scope.** Five ETFs, long only, fixed target weights. Positions in any other ticker are rejected.
 - **Hypothetical client, public prices.** Nothing here has been tested with real money or real client data.

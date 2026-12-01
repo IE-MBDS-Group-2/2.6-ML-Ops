@@ -94,3 +94,22 @@ def up_to_date(data: pd.DataFrame | tuple, last_date: str) -> pd.DataFrame | tup
     if isinstance(data, tuple):
         return tuple(frame.loc[:last_date] for frame in data)
     return data.loc[:last_date]
+
+
+def purge_label_overlap(train_rows: pd.DataFrame, horizon: int) -> pd.DataFrame:
+    """Drop the last `horizon` training decisions, whose label windows reach past the end of the train years.
+
+    Inputs:  train_rows, the train split indexed by decision date, in date order; horizon, decisions ahead each
+             label looks (portfolio.label_horizon).
+    Outputs: the train rows without those last `horizon` decisions.
+    Why:     a label scores the weeks after its decision; near the cut-off those weeks are validation weeks, so
+             keeping the rows would leak validation prices into training.
+    Raises:  ValueError if horizon is below 1 or nothing is left.
+    """
+    if horizon < 1:
+        raise ValueError(f"The label horizon must be at least 1 decision, got {horizon}.")
+    kept = train_rows.iloc[:-horizon]
+    if kept.empty:
+        raise ValueError(f"No training rows are left after dropping the last {horizon} decisions.")
+    logger.info("Dropped the last %d training decisions: their labels reach into validation", horizon)
+    return kept

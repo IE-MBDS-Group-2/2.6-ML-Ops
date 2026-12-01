@@ -37,7 +37,8 @@ POINTS = 100          # rebalancing.tolerance_band is in percentage points; toda
 MONTHS_IN_YEAR = 12
 NEVER = float("inf")  # a band no drift can exceed: the calendar-only method never trades on drift
 DRIFT_DECIMALS = 9    # drifts are compared rounded, so float noise never decides which holding is named
-ACTION_WORDS = {0.0: "No trade", 0.5: "Rebalance halfway", 1.0: "Rebalance fully"}
+ACTION_WORDS = {0.0: "No trade", 0.5: "Rebalance halfway", 1.0: "Rebalance fully",
+                2.0: "Move to the defensive mix"}
 
 Policy = Callable[[pd.Series], float]
 
@@ -297,7 +298,8 @@ def _furthest(state_row: pd.Series, tickers: list[str]) -> tuple[str, float]:
 def _detail(action: float, ticker: str, drift: float, band: float) -> str:
     """The sentence for one action, without the fallback part.
 
-    Inputs:  action, 0.0, 0.5 or 1.0; ticker and drift, from _furthest; band, rebalancing.tolerance_band (points).
+    Inputs:  action, 0.0, 0.5 or 1.0 (2.0 is worded by _defensive_detail); ticker and drift, from _furthest;
+             band, rebalancing.tolerance_band (points).
     Outputs: for example "Rebalance fully: SPY is 6.1 points above target, outside the 5-point band."
     Why:     a portfolio manager reads the action and the one number behind it.
     """
@@ -309,20 +311,42 @@ def _detail(action: float, ticker: str, drift: float, band: float) -> str:
     return f"{ACTION_WORDS[action]}: {ticker} is {points:.1f} points {side} target{outside}."
 
 
+def _defensive_detail(state_row: pd.Series) -> str:
+    """The sentence for action 2.0: the risk readings behind the move to the defensive mix.
+
+    Inputs:  state_row, the live state (vol_20d_SPY, ret_12w_SPY and drawdown when present).
+    Outputs: for example "Move to the defensive mix: SPY 20-day volatility 31%, 12-week return -9.8%, portfolio
+             4.2% below its peak. A portfolio manager approves the switch."
+    Why:     decision D22: the pilot is human-gated, so the manager sees the readings the model reacted to.
+    """
+    readings = []
+    if "vol_20d_SPY" in state_row:
+        readings.append(f"SPY 20-day volatility {state_row['vol_20d_SPY']:.0%}")
+    if "ret_12w_SPY" in state_row:
+        readings.append(f"12-week return {state_row['ret_12w_SPY']:+.1%}")
+    if "drawdown" in state_row:
+        readings.append(f"portfolio {abs(state_row['drawdown']):.1%} below its peak")
+    detail = f": {', '.join(readings)}" if readings else ""
+    return f"{ACTION_WORDS[2.0]}{detail}. A portfolio manager approves the switch."
+
+
 def explain(state_row: pd.Series, action: float, fallback: bool, cfg: dict) -> str:
     """One plain sentence that says what to do and why, for the API's reason field.
 
-    Inputs:  state_row, the live state (drift_<T> columns); action, the recommendation (0.0, 0.5 or 1.0);
+    Inputs:  state_row, the live state (drift_<T> columns); action, the recommendation (0.0, 0.5, 1.0 or 2.0);
              fallback, True when today's rule decided because the model was not confident enough; cfg, the full
              config (reads data.tickers, rebalancing.tolerance_band and fallback.min_probability).
     Outputs: the sentence, for example "No trade: every holding is within 2.0 points of target."
     Why:     every answer comes with a reason a portfolio manager can check against the positions.
-    Raises:  ValueError if the action is not 0.0, 0.5 or 1.0.
+    Raises:  ValueError if the action is not 0.0, 0.5, 1.0 or 2.0.
     """
     if action not in ACTION_WORDS:
         raise ValueError(f"explain got action {action}; expected one of {sorted(ACTION_WORDS)}.")
-    ticker, drift = _furthest(state_row, cfg["data"]["tickers"])
-    sentence = _detail(action, ticker, drift, float(cfg["rebalancing"]["tolerance_band"]))
+    if action == 2.0:
+        sentence = _defensive_detail(state_row)
+    else:
+        ticker, drift = _furthest(state_row, cfg["data"]["tickers"])
+        sentence = _detail(action, ticker, drift, float(cfg["rebalancing"]["tolerance_band"]))
     if not fallback:
         return sentence
     confidence = cfg["fallback"]["min_probability"]

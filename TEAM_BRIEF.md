@@ -75,6 +75,13 @@ Decisions:
 - Everyone builds their own issues against the acceptance tests in their walkthrough; every PR is reviewed (D21)
 - Tracking-error guard X = 0.012 (`guards.max_tracking_error`): 2 x today's rule on validation 2020-21 (0.0059),
   like the 2 x cost guard; never rebalancing (0.0127) fails it. Agreed with Miguel (#64)
+- Pilot (D22, 26 Nov 2026, after the professor's feedback on the business story): timing alone cannot reach the gate
+  (perfect hindsight 0.0044), so the model now chooses each week between rebalancing to the approved mix (1.0) and
+  moving to a committee-approved, cash-led defensive mix (2.0: SPY 20, EFA 10, IEF 30, GLD 10, BIL 30), on one
+  mandate, with a manager approving every switch. Label: best action over 13 weeks, `penalty_lambda` 20; inputs:
+  five risk readings (`features.model_inputs`). Chosen on the train years by walk-forward. Gate, metric, threshold
+  and split unchanged. Validation 0.48 (gate met), test audit 0.18; guards fail and are reported. README section 1,
+  "Stage 3 finding and the pilot"
 
 Secrets and switches (`.env`, never in Git): `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`,
 `WANDB_MODEL_ALIAS`, `APP_VERSION`.

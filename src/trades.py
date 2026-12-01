@@ -79,16 +79,18 @@ def positions_to_weights(positions: pd.DataFrame, tickers: list[str], ticker_col
     return values / total, total
 
 
-def proposed_portfolio(weights: pd.Series, target: pd.Series, action: float, total_value: float) -> pd.DataFrame:
+def proposed_portfolio(weights: pd.Series, target: pd.Series, action: float, total_value: float,
+                       defensive: pd.Series | None = None) -> pd.DataFrame:
     """The portfolio after the recommended action: ticker, weight and value.
 
     Inputs:  weights, current weights per ticker; target, target weights; action, share of the way back to
-             target (0.0, 0.5 or 1.0); total_value, the portfolio's market value.
+             target (0.0 to 1.0) or 2.0 (move to the defensive mix); total_value, the portfolio's market value;
+             defensive, the D22 defensive mix (needed only for 2.0).
     Outputs: one row per ticker in the order of weights, columns ticker, weight, value (= weight x total).
     Why:     the same formula as the simulator (portfolio.apply_action), so the live answer and the backtest agree.
-    Raises:  ValueError if action is outside [0, 1] (from portfolio.apply_action).
+    Raises:  ValueError if action is not in [0, 1] or 2.0 (from portfolio.apply_action).
     """
-    after = portfolio.apply_action(weights, target, action)
+    after = portfolio.apply_action(weights, target, action, defensive)
     proposed = pd.DataFrame({"ticker": after.index, "weight": after.to_numpy(),
                              "value": after.to_numpy() * total_value})
     logger.info("Proposed portfolio for action %.1f: %d tickers", action, len(proposed))
