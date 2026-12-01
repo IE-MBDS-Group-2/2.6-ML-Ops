@@ -517,22 +517,43 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.1.0 (to come) | to come | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, self-hosted GHCR deploy | v1.0.2, if the live checks fail after the switch; the image must exist in GHCR |
-| v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: nothing was served to users. Delete it after the dry run |
+| v1.2.0 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.1, if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.1 tag (the image must exist in GHCR) |
+| v1.1.1 (to come) | to come | Fix: a missing `prod` alias builds the rule-only image instead of failing the release | v1.1.0-rc1, if the live checks fail; run `deploy.yml` from the v1.1.0-rc1 tag. It is the image serving now (a dry-run build from `dev`), so it is a stopgap |
+| v1.1.0 | 2026-12-01 | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, retrain workflow, release guard, self-hosted GHCR deploy; the finding that timing is the wrong lever, so the service serves today's rule. Its deploy failed at the model fetch, so no v1.1.0 image exists: superseded by v1.1.1 | Not a rollback target: no image. `:release` still points at the v1.1.0-rc1 image, which keeps serving |
+| v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: the first image. `:release` still points at it until v1.1.1 is live, so keep its tag: it is v1.1.1's rollback target |
 | v1.0.2 | 2026-11-11 | Typed functions, config column names, fixes for contract probes | v1.0.1, if the typed or config-driven modules misbehave |
 | v1.0.1 | 2026-11-11 | Hardened module contracts, removed tracked data placeholders | v1.0.0, if a hardened contract rejects valid input |
 | v1.0.0 | 2026-11-11 | First release: the offline pipeline (load, validate, clean, features, model, evaluation, portfolio and costs), no API yet | None: the first release |
 
-The v1.0.x tags came before the GHCR deploy, so no image exists for them: rolling back to one means publishing a new release from that tag's commit. Only tags released through `deploy.yml` (from `v1.1.0` on) can be rolled back to in one step.
+The v1.0.x tags came before the GHCR deploy, so no image exists for them: rolling back to one means publishing a new release from that tag's commit. Only tags whose `deploy.yml` run pushed an image can be rolled back to in one step: `v1.1.0-rc1`, then `v1.1.1` on (the `v1.1.0` deploy failed before pushing one).
 
 ## Changelog
 All notable changes, one entry per tag, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ### [Unreleased]
-- Final-rubric work: the API forbids extra fields, the release guard, this README's release sections.
+- Nothing yet.
 
-### [1.1.0] - to come
-Stage 3, to be listed when it is cut. So far on `dev`: benchmarks, grid search and walk-forward selection, review frequency from config, monitoring with a drift alert, calculated allocation targets, retrain workflow, CI house rules, smoke test and the GHCR deploy.
+### [1.2.0] - to come
+Pilot A, and the data under version control.
+#### Added
+- The pilot (decision D22): each week the model chooses between the approved mix and a committee-approved defensive mix. Validation 2020 to 2021: `max_drawdown_reduction` 0.48, so the gate is met and the model is saved and registered. The one-time test audit on 2022 to 2025 scores 0.18 (below 0.20) and the guards fail, so the release decision is "do not release" for general use. That decision is advisory: this is a pilot on one mandate, with a portfolio manager approving every switch.
+- The model that carries the W&B alias `prod` is fetched at release time and baked into the image; `/health` reports its version (`MODEL_VERSION`).
+- DVC with DagsHub: the price snapshot is versioned (`.dvc` pointers in Git, files on DagsHub), `dvc.yaml` describes the pipeline and `dvc.lock` records the exact code, config and data of the last run. CI runs `dvc pull` and `dvc repro` and fails if `dvc.lock` is stale. The retrain workflow pulls the snapshot with `dvc pull`.
+#### Changed
+- `target_fit` is now `target_explanation` in the allocation module.
+
+### [1.1.1] - to come
+#### Fixed
+- A missing `prod` alias now builds the rule-only image and the service serves today's rule, instead of failing the release. wandb reports that case as a `CommError`, and v1.1.0 only handled a `ValueError`.
+
+### [1.1.0] - 2026-12-01
+Stage 3, and the finding: timing is the wrong lever. The gate rejected the Stage 2 timing model (-0.047), so the service serves today's rule. The v1.1.0 deploy failed at the model fetch (the bug fixed in v1.1.1), so no v1.1.0 image was published and the live service stayed on the v1.1.0-rc1 image.
+#### Added
+- Benchmarks, grid search and walk-forward selection, review frequency from config, monitoring with a drift alert, calculated allocation targets.
+- The retrain workflow, CI house rules, the smoke test, and the GHCR deploy with rollback by manual run from an earlier tag.
+- The release guard: a full release must be on `main`.
+#### Changed
+- The API refuses unknown fields in a request.
 
 ### [1.1.0-rc1] - 2026-11-19
 A dry run from `dev`, not a release.

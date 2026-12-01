@@ -39,7 +39,9 @@ credentials from GitHub, CI never needs access to the host, and no port is open 
 3. Do step 3 of the set-up (package public) if the host could not pull.
 4. Check a failure shows: re-run `smoke-test` with `SERVICE_URL` pointing at a wrong address; it must go red.
    Put `SERVICE_URL` back.
-5. Delete the `v1.1.0-rc1` release and tag afterwards (its image stays in GHCR, which does no harm).
+5. Keep the `v1.1.0-rc1` release and tag until the first full release is live and checked. `:release` points at
+   the rc1 image until then, so it is the only rollback target, and a rollback runs `deploy.yml` from its tag.
+   After that, delete the release and tag (the image stays in GHCR, which does no harm).
 
 ## Release
 
