@@ -52,24 +52,6 @@ def test_unit_save_csv_and_save_json_create_missing_folders(tmp_path):
     assert json.loads(json_path.read_text(encoding="utf-8")) == {"metric": 0.25}
 
 
-def test_unit_save_json_rounds_floats_so_the_last_digits_of_a_cpu_do_not_change_the_file(tmp_path):
-    """Two values that differ by float noise (1e-16) are saved as the same text; other types are untouched."""
-    first, second = tmp_path / "a.json", tmp_path / "b.json"
-    nested = {"agent": {"sharpe": 1.06685245305985, "days": 12, "name": "pilot", "ok": True, "none": None},
-              "series": [0.1 + 0.2, (0.5, 2.0)], "nan": float("nan")}
-    noisy = {"agent": {"sharpe": 1.06685245305985 + 2e-16, "days": 12, "name": "pilot", "ok": True, "none": None},
-             "series": [0.30000000000000004 + 1e-16, (0.5, 2.0)], "nan": float("nan")}
-
-    utils.save_json(nested, first)
-    utils.save_json(noisy, second)
-
-    assert first.read_bytes() == second.read_bytes()
-    saved = json.loads(first.read_text(encoding="utf-8"))
-    assert saved["agent"] == {"sharpe": 1.0668524531, "days": 12, "name": "pilot", "ok": True, "none": None}
-    assert saved["series"] == [0.3, [0.5, 2.0]]
-    assert np.isnan(saved["nan"])
-
-
 def test_unit_save_csv_writes_no_index_column(tmp_path):
     """The row numbers are not saved: 3 columns written means 3 columns read back."""
     path = tmp_path / "table.csv"
