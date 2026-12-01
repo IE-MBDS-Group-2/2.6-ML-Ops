@@ -22,6 +22,8 @@ import pandas as pd
 
 logger = logging.getLogger(__name__)
 
+JSON_DECIMALS = 10   # decimals kept for floats in saved reports (see _rounded)
+
 
 def load_csv(filepath: Path) -> pd.DataFrame:
     """Read a CSV file into a DataFrame, exactly as it is on disk.
@@ -59,6 +61,26 @@ def save_csv(df: pd.DataFrame, filepath: Path) -> None:
     logger.info("Saved %d rows to %s", len(df), filepath)
 
 
+def _rounded(value: Any) -> Any:
+    """Round every float inside a nested structure to JSON_DECIMALS decimals.
+
+    Inputs:
+        value: a number, text, list, dictionary or any nesting of them.
+    Outputs:
+        The same structure with each float rounded; other values are returned unchanged.
+    Why:
+        Different CPUs differ in the last digits of a float (about 1e-16). Rounding keeps the saved report
+        byte-identical across machines, so dvc.lock does not change from one runner to the next.
+    """
+    if isinstance(value, float):
+        return round(value, JSON_DECIMALS)
+    if isinstance(value, dict):
+        return {key: _rounded(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_rounded(item) for item in value]
+    return value
+
+
 def save_json(data: dict, filepath: Path) -> None:
     """Write a dictionary to a readable JSON file, creating missing parent folders.
 
@@ -66,12 +88,12 @@ def save_json(data: dict, filepath: Path) -> None:
         data: the dictionary to save (numbers, text, lists and nested dictionaries).
         filepath: where to write it, for example reports/metrics.json.
     Outputs:
-        None. The file is written to disk with a 2-space indent.
+        None. The file is written to disk with a 2-space indent, floats rounded to JSON_DECIMALS decimals.
     Why:
         The evaluation step saves its metrics here, so a person and main.py can read them.
     """
     filepath.parent.mkdir(parents=True, exist_ok=True)
-    filepath.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    filepath.write_text(json.dumps(_rounded(data), indent=2), encoding="utf-8")
     logger.info("Saved JSON to %s", filepath)
 
 
