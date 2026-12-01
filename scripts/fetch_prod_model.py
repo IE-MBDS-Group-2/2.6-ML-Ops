@@ -57,11 +57,13 @@ def fetch(api: Any, address: str, output: Path) -> str | None:
     Outputs: the concrete version, e.g. rebalance-model:v7; None when no version carries the alias.
     Why:     the release image must name and carry one fixed version, not the moving alias.
     Raises:  ValueError when W&B cannot find the entity or project; FileNotFoundError when the version holds no
-             .joblib; wandb.errors.Error for network or key problems.
+             .joblib; wandb.errors.Error for network or key problems. "No version has the alias" is not raised,
+             whichever of the two error types wandb uses for it.
     """
     try:
         artifact = api.artifact(address, type="model")
-    except ValueError as error:
+    except (ValueError, wandb.errors.Error) as error:
+        # wandb reports "no version has this alias" as a CommError (a wandb.errors.Error), not a ValueError
         if NO_ALIAS in str(error):
             return None
         raise

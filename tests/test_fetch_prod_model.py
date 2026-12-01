@@ -8,6 +8,8 @@ import wandb
 from scripts import fetch_prod_model
 
 NO_PROD = ValueError("artifact membership 'rebalance-model:prod' not found in 'team/etf-rebalancing'")
+# What wandb actually raised in the v1.1.0 release run: the same message, as a CommError
+NO_PROD_COMM = wandb.errors.CommError("artifact membership 'rebalance-model:prod' not found in 'team/etf-rebalancing'")
 
 
 @pytest.fixture
@@ -91,3 +93,10 @@ def test_unit_default_output_is_paths_model_from_config():
     _, name, output = fetch_prod_model._settings(fetch_prod_model.ROOT / "config.yaml")
     assert name == "rebalance-model"
     assert output == fetch_prod_model.ROOT / "models" / "model.joblib"
+
+
+def test_unit_no_prod_alias_as_a_comm_error_also_serves_the_rule(environment, tmp_path):
+    output = tmp_path / "models" / "model.joblib"
+    assert fetch_prod_model.main(["--output", str(output)], api=api_with(error=NO_PROD_COMM)) == 0
+    assert not output.exists()
+    assert environment.read_text(encoding="utf-8") == "MODEL_VERSION=\n"
