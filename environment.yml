@@ -31,6 +31,8 @@ dependencies:
   - uvicorn
   - pydantic
   - httpx               # FastAPI's test client
+  # data and pipeline versioning: dvc.yaml and dvc.lock (same pin as the course reference repo)
+  - dvc=3.67.1
   # dev tools (check code, not needed to run it)
   - pytest
   - pytest-cov

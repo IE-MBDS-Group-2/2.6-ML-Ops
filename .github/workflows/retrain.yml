@@ -6,8 +6,8 @@
 # Trigger   workflow_dispatch (Actions > retrain > Run workflow) and a monthly schedule. Nothing else: no
 #           pull_request, pull_request_target or push, so no one can run code on the runner from a pull request.
 # Runner    Repository-level self-hosted runner with the label "retrain". It wipes its home after every job, so
-#           the environment is built fresh each run. The price snapshot is read from the runner (ETF_PRICES_CSV),
-#           checked against the checksum in README.md, and never committed.
+#           the environment is built fresh each run. The price snapshot is pulled with dvc pull from the public
+#           DagsHub remote, checked against the checksum in README.md, and never committed to Git.
 # Secrets   WANDB_API_KEY lives only in the "retrain" environment. Nothing here prints the environment or
 #           turns on shell tracing, so the key does not reach the log.
 # Runbook   docs/RETRAIN.md
@@ -51,14 +51,10 @@ jobs:
       - name: Build the environment from conda-lock.yml
         run: micromamba create -y -n etf -f conda-lock.yml
 
-      - name: Copy the price snapshot and check its checksum
+      # The snapshot comes from the public DagsHub remote (read needs no token), then is checked against README.md.
+      - name: Pull the price snapshot (DVC) and check its checksum
         run: |
-          if [ -z "${ETF_PRICES_CSV:-}" ] || [ ! -f "$ETF_PRICES_CSV" ]; then
-            echo "::error::ETF_PRICES_CSV is not set or the file is missing on this runner"
-            exit 1
-          fi
-          mkdir -p data/raw
-          cp "$ETF_PRICES_CSV" data/raw/prices.csv
+          micromamba run -n etf dvc pull
           actual="$(sha256sum data/raw/prices.csv | cut -d' ' -f1)"
           if [ "$actual" != "$PRICES_SHA256" ]; then
             echo "::error::data/raw/prices.csv has sha256 $actual, expected $PRICES_SHA256 (the value in README.md). Not the official snapshot: stopping."
