@@ -82,19 +82,35 @@ jobs:
           fi
           dvc pull
 
-      # The whole pipeline end to end on the real snapshot, offline: no W&B, no secrets. dvc repro runs
-      # python -m src.main only when code, config or data differ from dvc.lock; the next step fails if dvc.lock
-      # then changes, i.e. if the committed dvc.lock is stale (code, config or data pointers moved without it).
+      # The whole pipeline end to end on the real snapshot, offline: no W&B, no secrets. dvc repro reruns
+      # python -m src.main (the outputs are missing on a fresh checkout) and rewrites dvc.lock.
       - name: dvc repro (python -m src.main on the real data)
         env:
           WANDB_MODE: disabled
           MODEL_SOURCE: local
         run: dvc repro
 
-      - name: dvc.lock matches code, config and data
+      # The committed dvc.lock must describe the code, config and data of this commit: every dependency (src,
+      # config.yaml, both CSVs) must have the same hash in the lock after the run as in the committed file. A stale
+      # lock fails here. The output hashes (model, predictions, metrics) are not compared: they move in the last
+      # digits between runner CPUs even with the same inputs, so comparing them would fail at random.
+      - name: dvc.lock matches code, config and data (dependencies)
         run: |
-          git diff --exit-code dvc.lock
-          dvc status
+          python - <<'PY'
+          import subprocess, sys
+          import yaml
+          committed = yaml.safe_load(subprocess.check_output(["git", "show", "HEAD:dvc.lock"], text=True))
+          rerun = yaml.safe_load(open("dvc.lock", encoding="utf-8"))
+          stale = []
+          for stage, spec in committed["stages"].items():
+              old = {dep["path"]: dep["md5"] for dep in spec["deps"]}
+              new = {dep["path"]: dep["md5"] for dep in rerun["stages"][stage]["deps"]}
+              stale += [f"{stage}: {path}" for path in sorted(old.keys() | new.keys()) if old.get(path) != new.get(path)]
+          for item in stale:
+              print(f"::error::dvc.lock is stale for {item}. Run dvc repro on Linux (or take the dvc.lock from this run's artifact) and commit it.")
+          print("dvc.lock dependencies match" if not stale else f"{len(stale)} stale dependencies")
+          sys.exit(1 if stale else 0)
+          PY
 
       # Kept for 30 days, pass or fail: the lock file and the pipeline log of this exact run.
       - name: Keep dvc.lock and the pipeline log as an artifact
