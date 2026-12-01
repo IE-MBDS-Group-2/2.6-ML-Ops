@@ -21,7 +21,8 @@ def environment(monkeypatch, tmp_path):
     return github_output
 
 
-def api_with(version: str = "v7", files: tuple[str, ...] = ("model.joblib",), error: Exception | None = None):
+def api_with(version: str = "v7", files: tuple[str, ...] = ("model.joblib",), error: Exception | None = None,
+             collection_exists: bool = True):
     """A fake wandb.Api whose artifact() returns a version holding files, or raises error."""
     def download(root: str) -> str:
         for name in files:
@@ -29,6 +30,7 @@ def api_with(version: str = "v7", files: tuple[str, ...] = ("model.joblib",), er
         return root
 
     api = MagicMock()
+    api.artifact_collection_exists.return_value = collection_exists
     if error is not None:
         api.artifact.side_effect = error
     else:
@@ -46,12 +48,34 @@ def test_unit_prod_found_downloads_the_model_and_reports_the_concrete_version(en
     assert environment.read_text(encoding="utf-8") == "MODEL_VERSION=rebalance-model:v7\n"
 
 
-def test_unit_no_prod_exits_0_without_a_model_so_the_image_serves_the_rule(environment, tmp_path, caplog):
+@pytest.mark.parametrize("error", [NO_PROD, NO_PROD_COMM])
+def test_unit_no_prod_exits_0_without_a_model_so_the_image_serves_the_rule(environment, tmp_path, error, caplog):
     output = tmp_path / "models" / "model.joblib"
-    assert fetch_prod_model.main(["--output", str(output)], api=api_with(error=NO_PROD)) == 0
+    api = api_with(error=error)
+    assert fetch_prod_model.main(["--output", str(output)], api=api) == 0
+    api.artifact_collection_exists.assert_called_once_with("team/etf-rebalancing/rebalance-model", type="model")
     assert not output.exists()
     assert environment.read_text(encoding="utf-8") == "MODEL_VERSION=\n"
     assert "serves today's rule" in caplog.text
+
+
+@pytest.mark.parametrize("error", [NO_PROD, NO_PROD_COMM])
+def test_unit_a_misspelt_entity_or_artifact_name_fails_the_release(environment, tmp_path, error, caplog):
+    # wandb words a missing collection like a missing alias, so only an existing collection means "no prod"
+    output = tmp_path / "models" / "model.joblib"
+    api = api_with(error=error, collection_exists=False)
+    assert fetch_prod_model.main(["--output", str(output)], api=api) == 1
+    assert not output.exists()
+    assert not environment.exists()
+    assert "does not exist" in caplog.text
+
+
+def test_unit_a_network_error_while_checking_the_collection_fails_the_release(environment, tmp_path, caplog):
+    api = api_with(error=NO_PROD_COMM)
+    api.artifact_collection_exists.side_effect = wandb.errors.CommError("network unreachable")
+    assert fetch_prod_model.main(["--output", str(tmp_path / "model.joblib")], api=api) == 1
+    assert not environment.exists()
+    assert "Could not fetch" in caplog.text
 
 
 @pytest.mark.parametrize("error", [
@@ -93,10 +117,3 @@ def test_unit_default_output_is_paths_model_from_config():
     _, name, output = fetch_prod_model._settings(fetch_prod_model.ROOT / "config.yaml")
     assert name == "rebalance-model"
     assert output == fetch_prod_model.ROOT / "models" / "model.joblib"
-
-
-def test_unit_no_prod_alias_as_a_comm_error_also_serves_the_rule(environment, tmp_path):
-    output = tmp_path / "models" / "model.joblib"
-    assert fetch_prod_model.main(["--output", str(output)], api=api_with(error=NO_PROD_COMM)) == 0
-    assert not output.exists()
-    assert environment.read_text(encoding="utf-8") == "MODEL_VERSION=\n"

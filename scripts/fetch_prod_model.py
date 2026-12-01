@@ -36,7 +36,7 @@ import yaml
 logger = logging.getLogger("fetch_prod_model")
 
 ROOT = Path(__file__).resolve().parents[1]
-NO_ALIAS = "artifact membership"   # wandb's ValueError when no version of the artifact has the alias
+NO_ALIAS = "artifact membership"   # wandb's error text when entity/project/name:alias resolves to no version
 
 
 def _settings(config_path: Path) -> tuple[str, str, Path]:
@@ -56,17 +56,22 @@ def fetch(api: Any, address: str, output: Path) -> str | None:
     Inputs:  api, a wandb.Api (or a test double); address, entity/project/name:alias; output, the file to write.
     Outputs: the concrete version, e.g. rebalance-model:v7; None when no version carries the alias.
     Why:     the release image must name and carry one fixed version, not the moving alias.
-    Raises:  ValueError when W&B cannot find the entity or project; FileNotFoundError when the version holds no
-             .joblib; wandb.errors.Error for network or key problems. "No version has the alias" is not raised,
-             whichever of the two error types wandb uses for it.
+    Raises:  ValueError when W&B cannot find the entity, project or model artifact; FileNotFoundError when the
+             version holds no .joblib; wandb.errors.Error for network or key problems. "No version has the alias"
+             is not raised, whichever of the two error types wandb uses for it.
     """
     try:
         artifact = api.artifact(address, type="model")
     except (ValueError, wandb.errors.Error) as error:
-        # wandb reports "no version has this alias" as a CommError (a wandb.errors.Error), not a ValueError
-        if NO_ALIAS in str(error):
-            return None
-        raise
+        # wandb reports "no version has this alias" as a CommError (a wandb.errors.Error), not a ValueError,
+        # and words a misspelt entity or artifact name the same way. Only a collection that exists means "no prod".
+        if NO_ALIAS not in str(error):
+            raise
+        collection = address.rsplit(":", 1)[0]
+        if not api.artifact_collection_exists(collection, type="model"):
+            message = f"{collection} does not exist. Check WANDB_ENTITY and tracking.model_artifact."
+            raise ValueError(message) from error
+        return None
     with tempfile.TemporaryDirectory() as folder:
         files = sorted(Path(artifact.download(root=folder)).glob("*.joblib"))
         if not files:
