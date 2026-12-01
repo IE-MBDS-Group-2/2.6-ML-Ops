@@ -2,11 +2,13 @@
 
 Tiny synthetic prices only (business days, so every full week ends on a Friday). Never the real data/ folder.
 """
+from pathlib import Path
+
 import numpy as np
 import pandas as pd
 import pytest
 
-from src import portfolio
+from src import features, portfolio
 
 TICKERS = ["SPY", "EFA", "IEF", "GLD", "BIL"]
 TARGET = pd.Series([0.40, 0.20, 0.30, 0.05, 0.05], index=TICKERS)
@@ -24,7 +26,13 @@ def make_cfg() -> dict:
         },
         "costs": {"aum": AUM, "model": "flat", "flat": {"rate": 0.001}, "slippage": {"adv_window": 20}},
         "problem": {"target_column": "best_action", "id_column": "decision_date"},
+        "rebalancing": {"review": "weekly"},
     }
+
+
+def with_review(review: str) -> dict:
+    """make_cfg with another rebalancing.review."""
+    return {**make_cfg(), "rebalancing": {"review": review}}
 
 
 def make_prices(start: str = "2024-01-01", periods: int = 60, seed: int = 0) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -42,7 +50,7 @@ def make_prices(start: str = "2024-01-01", periods: int = 60, seed: int = 0) -> 
 def test_unit_decision_dates_picks_last_trading_day_of_each_week():
     # Known value: Friday 12 Jan 2024 is a holiday, so that week's decision moves to Thursday 11 Jan.
     days = pd.bdate_range("2024-01-01", "2024-01-19").drop(pd.Timestamp("2024-01-12"))
-    result = portfolio.decision_dates(days, "2024-01-01", "2024-01-19")
+    result = portfolio.decision_dates(days, "2024-01-01", "2024-01-19", "weekly")
     expected = pd.DatetimeIndex(["2024-01-05", "2024-01-11", "2024-01-19"])
     assert list(result) == list(expected)
 
@@ -50,7 +58,58 @@ def test_unit_decision_dates_picks_last_trading_day_of_each_week():
 def test_unit_decision_dates_raises_when_no_trading_days_in_range():
     days = pd.bdate_range("2024-01-01", "2024-01-19")
     with pytest.raises(ValueError, match="No trading days"):
-        portfolio.decision_dates(days, "2025-01-01", "2025-12-31")
+        portfolio.decision_dates(days, "2025-01-01", "2025-12-31", "weekly")
+
+
+def test_unit_decision_dates_known_values_per_review():
+    # Business days of January 2024: 23 days, Monday 1 to Wednesday 31.
+    days = pd.bdate_range("2024-01-01", "2024-01-31")
+    weekly = portfolio.decision_dates(days, "2024-01-01", "2024-01-31", "weekly")
+    assert list(weekly) == list(pd.DatetimeIndex(["2024-01-05", "2024-01-12", "2024-01-19", "2024-01-26",
+                                                  "2024-01-31"]))  # the last week ends on Wednesday 31
+    assert list(portfolio.decision_dates(days, "2024-01-01", "2024-01-31", "daily")) == list(days)
+    assert list(portfolio.decision_dates(days, "2024-01-01", "2024-01-31", "monthly")) == [pd.Timestamp("2024-01-31")]
+
+
+def test_unit_decision_dates_monthly_takes_the_last_trading_day_of_each_month():
+    # Thursday 29 Feb 2024 is dropped (a holiday here): February's review moves to Wednesday 28.
+    days = pd.bdate_range("2024-01-01", "2024-03-29").drop(pd.Timestamp("2024-02-29"))
+    result = portfolio.decision_dates(days, "2024-01-01", "2024-03-29", "monthly")
+    assert list(result) == list(pd.DatetimeIndex(["2024-01-31", "2024-02-28", "2024-03-29"]))
+
+
+def test_unit_decision_dates_raises_on_unknown_review():
+    days = pd.bdate_range("2024-01-01", "2024-01-31")
+    with pytest.raises(ValueError, match="daily, weekly, monthly"):
+        portfolio.decision_dates(days, "2024-01-01", "2024-01-31", "hourly")
+
+
+def test_unit_periods_per_year_follows_the_review():
+    assert [portfolio.periods_per_year(review) for review in ("daily", "weekly", "monthly")] == [252, 52, 12]
+    with pytest.raises(ValueError, match="daily, weekly, monthly"):
+        portfolio.periods_per_year("hourly")
+
+
+def test_unit_weekly_default_reproduces_stage_2():
+    # tests/fixtures/decision_table_weekly_stage2.csv: this table built on dev before the review setting existed.
+    close, volume = make_prices(periods=60)
+    table = portfolio.build_decision_table(close, volume, pd.DataFrame(index=close.index), TARGET,
+                                           "2024-01-01", "2024-03-22", make_cfg())
+    expected = pd.read_csv(Path(__file__).parent / "fixtures" / "decision_table_weekly_stage2.csv",
+                           index_col="decision_date", parse_dates=["decision_date"])
+    pd.testing.assert_frame_equal(table, expected, check_dtype=False, check_freq=False, rtol=1e-9)
+
+
+def test_integration_decision_table_builds_for_each_review():
+    close, volume = make_prices(periods=120)
+    tables = {review: portfolio.build_decision_table(close, volume, pd.DataFrame(index=close.index), TARGET,
+                                                     "2024-01-01", "2024-06-14", with_review(review))
+              for review in ("daily", "weekly", "monthly")}
+    assert all(not table.empty for table in tables.values())
+    assert list(tables["daily"].columns) == list(tables["weekly"].columns) == list(tables["monthly"].columns)
+    assert len(tables["daily"]) > len(tables["weekly"]) > len(tables["monthly"])
+    month_ends = pd.DatetimeIndex(["2024-01-31", "2024-02-29", "2024-03-29", "2024-04-30", "2024-05-31"])
+    assert list(tables["monthly"].index[:-1]) == list(month_ends)
 
 
 # ---------- apply_action ----------
@@ -92,7 +151,7 @@ def test_unit_full_rebalance_cost_known_value():
 
 def test_unit_first_reward_date_is_after_execution_date():
     days = pd.bdate_range("2024-01-01", periods=30)
-    decisions = portfolio.decision_dates(days, "2024-01-01", "2024-02-28")
+    decisions = portfolio.decision_dates(days, "2024-01-01", "2024-02-28", "weekly")
     schedule = portfolio.execution_schedule(days, decisions)
     full = schedule.dropna()
     assert (full["execution_date"] > full.index).all()
@@ -101,7 +160,7 @@ def test_unit_first_reward_date_is_after_execution_date():
 
 def test_unit_reward_windows_join_with_no_gaps_or_overlaps():
     days = pd.bdate_range("2024-01-01", periods=30)
-    decisions = portfolio.decision_dates(days, "2024-01-01", "2024-02-28")
+    decisions = portfolio.decision_dates(days, "2024-01-01", "2024-02-28", "weekly")
     full = portfolio.execution_schedule(days, decisions).dropna()
     covered = []
     for _, row in full.iterrows():
@@ -121,7 +180,7 @@ def test_unit_execution_schedule_raises_on_decision_date_that_is_not_a_trading_d
 
 def test_unit_current_rule_policy_fires_only_on_first_decision_of_a_quarter_month():
     days = pd.bdate_range("2024-03-01", "2024-05-31")
-    decisions = portfolio.decision_dates(days, "2024-03-01", "2024-05-31")
+    decisions = portfolio.decision_dates(days, "2024-03-01", "2024-05-31", "weekly")
     policy = portfolio.make_current_rule_policy(TARGET, decisions, make_cfg())
 
     def at_target(date: str) -> pd.Series:
@@ -204,7 +263,7 @@ def test_unit_build_decision_table_one_row_per_week_labels_and_last_row_nan():
     close, volume = make_prices(periods=60)
     market = pd.DataFrame({"ret_4w_SPY": 0.0}, index=close.index)
     table = portfolio.build_decision_table(close, volume, market, TARGET, "2024-01-01", "2024-03-22", make_cfg())
-    weeks = portfolio.decision_dates(close.index, "2024-01-01", "2024-03-22")
+    weeks = portfolio.decision_dates(close.index, "2024-01-01", "2024-03-22", "weekly")
     assert table.index.name == "decision_date"
     assert list(table.index) == list(weeks)
     assert set(table["best_action"].iloc[:-2]) <= {0.0, 0.5, 1.0}
@@ -229,6 +288,61 @@ def test_unit_best_action_tie_goes_to_the_smaller_action():
     assert (table["best_action"].iloc[:-2] == 0.0).all()
 
 
+def flat_then_jump() -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Flat prices, except SPY (40% of the portfolio) jumps 10% on 17 Jan 2024."""
+    days = pd.bdate_range("2024-01-01", "2024-02-02", name="date")
+    close = pd.DataFrame(100.0, index=days, columns=TICKERS)
+    close.loc["2024-01-17":, "SPY"] = 110.0
+    return close, pd.DataFrame(1_000_000.0, index=days, columns=TICKERS)
+
+
+def test_unit_realised_rewards_known_value_without_trades():
+    # A do-nothing run pays no costs and never falls: its reward is the window return, 0.4 x 0.10 = 0.04.
+    close, volume = flat_then_jump()
+    cfg = make_cfg()
+    daily, decisions = portfolio.simulate(close, volume, pd.DataFrame(index=close.index), TARGET, lambda row: 0.0,
+                                          "2024-01-01", "2024-02-02", cfg)
+    rewards = portfolio.realised_rewards(daily, decisions, close, volume, TARGET, cfg)
+    # Decisions on Fridays 5, 12, 19, 26 Jan and 2 Feb. The window of 12 Jan runs 16 Jan to 22 Jan: it holds the jump.
+    assert rewards.name == "reward" and list(rewards.index) == list(decisions.index)
+    assert rewards.loc["2024-01-12"] == pytest.approx(0.04)
+    assert rewards.loc["2024-01-05"] == pytest.approx(0.0)
+    assert rewards.loc["2024-01-19"] == pytest.approx(0.0)
+    assert rewards.iloc[-2:].isna().all()               # no complete window at the end of the data
+
+
+def test_unit_realised_rewards_charge_the_trade_the_run_made():
+    # After the jump SPY is overweight. A run that rebalances fully on 19 Jan pays for that trade in its reward.
+    # Prices are flat afterwards and the portfolio sits at its high, so the cost counts twice: once as the cost,
+    # once (x penalty_lambda, 1.0 here) as the drop below the previous high that paying it causes.
+    close, volume = flat_then_jump()
+    cfg = make_cfg()
+    daily, decisions = portfolio.simulate(close, volume, pd.DataFrame(index=close.index), TARGET,
+                                          lambda row: 1.0 if row.name == pd.Timestamp("2024-01-19") else 0.0,
+                                          "2024-01-01", "2024-02-02", cfg)
+    rewards = portfolio.realised_rewards(daily, decisions, close, volume, TARGET, cfg)
+    charged = daily["cost_paid"].loc["2024-01-22"]       # the trade decided on Friday 19 executes on Monday 22
+    assert charged > 0
+    assert rewards.loc["2024-01-19"] == pytest.approx(-charged * (1 + cfg["portfolio"]["reward"]["penalty_lambda"]))
+    assert rewards.loc["2024-01-12"] == pytest.approx(0.04)      # the week before is untouched by the later trade
+
+
+def test_integration_labels_are_the_best_of_the_rewards_the_agent_is_paid():
+    # One reward function: where a run took the labelled best action, no other run earned more on that date.
+    close, volume = make_prices(periods=60)
+    cfg, empty = make_cfg(), pd.DataFrame(index=close.index)
+    by_action = {}
+    for action in cfg["portfolio"]["actions"]:
+        def policy(row, action=action):
+            return action if row.name == pd.Timestamp("2024-02-02") else 0.0
+        daily, decisions = portfolio.simulate(close, volume, empty, TARGET, policy, "2024-01-01", "2024-03-22", cfg)
+        by_action[action] = portfolio.realised_rewards(daily, decisions, close, volume, TARGET, cfg).loc["2024-02-02"]
+    daily, decisions = portfolio.simulate(close, volume, empty, TARGET, lambda row: 0.0, "2024-01-01", "2024-03-22",
+                                          cfg)
+    label = portfolio._labels(daily, decisions, close, volume, TARGET, cfg).loc["2024-02-02"]
+    assert by_action[label] == pytest.approx(max(by_action.values()), abs=1e-12)
+
+
 def test_unit_best_action_is_full_rebalance_before_a_crash_in_the_overweight_etf():
     # SPY jumps 50% (weight 0.40 -> 0.50), then falls 40% in the next window: going back to target loses less.
     days = pd.bdate_range("2024-01-01", "2024-01-31", name="date")
@@ -243,12 +357,10 @@ def test_unit_best_action_is_full_rebalance_before_a_crash_in_the_overweight_etf
 
 
 def test_integration_market_features_then_decision_table():
-    from src import features  # pylint: disable=import-outside-toplevel
-
     close, volume = make_prices(periods=260)
     market = features.compute_market_features(close, return_weeks=[4, 12], vol_days=20)
     table = portfolio.build_decision_table(close, volume, market, TARGET, "2024-01-01", "2024-12-31", make_cfg())
-    weeks = portfolio.decision_dates(close.index, "2024-01-01", "2024-12-31")
+    weeks = portfolio.decision_dates(close.index, "2024-01-01", "2024-12-31", "weekly")
     assert len(table) == len(weeks)
     assert set(table["best_action"].iloc[:-2]) <= {0.0, 0.5, 1.0}
     assert table["best_action"].iloc[-2:].isna().all()
@@ -263,3 +375,79 @@ def test_unit_build_decision_table_raises_clear_error_when_a_problem_column_is_n
     with pytest.raises(ValueError, match=f"Config has no problem.{key}"):
         portfolio.build_decision_table(close, volume, pd.DataFrame(index=close.index), TARGET,
                                        "2024-01-01", "2024-03-22", cfg)
+
+
+# ---------- live_state (Stage 3, #59: the state row for one live request) ----------
+
+def live_inputs(periods: int = 120, until: str | None = None) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Synthetic prices from 2 Jan 2024 (cut at `until` if given) and their real market features."""
+    close, volume = make_prices(periods=periods)
+    if until is not None:
+        close, volume = close.loc[:until], volume.loc[:until]
+    market = features.compute_market_features(close, return_weeks=[4, 12], vol_days=20)
+    return close, volume, market
+
+
+def call_live_state(prices: tuple, weights: pd.Series = TARGET, drawdown: float = 0.0,
+                    weeks: int = 0) -> pd.DataFrame:
+    """live_state with the team's target and config; only the client's position inputs vary."""
+    close, volume, market = prices
+    return portfolio.live_state(close, volume, market, weights, drawdown, weeks, TARGET, make_cfg())
+
+
+def test_unit_live_state_known_values_at_target():
+    # 120 business days from 1 Jan 2024 end on Fri 14 Jun 2024: mid-quarter (June is not a quarter month).
+    row = call_live_state(live_inputs())
+    assert len(row) == 1
+    assert all(row[f"drift_{ticker}"].iloc[0] == 0.0 for ticker in TICKERS)
+    assert row["drawdown"].iloc[0] == 0.0
+    assert row["rule_action"].iloc[0] == 0.0
+
+
+def test_unit_live_state_rule_fires_on_quarter_start():
+    # Fri 5 Jul 2024 is the first decision date of July, a quarter month: today's rule rebalances.
+    row = call_live_state(live_inputs(periods=140, until="2024-07-05"))
+    assert row.index[0] == pd.Timestamp("2024-07-05")
+    assert row["rule_action"].iloc[0] == 1.0
+
+
+def test_unit_live_state_rule_fires_on_band_breach():
+    prices = live_inputs()
+    six_points = TARGET + pd.Series([0.06, -0.06, 0.0, 0.0, 0.0], index=TICKERS)
+    four_points = TARGET + pd.Series([0.04, -0.04, 0.0, 0.0, 0.0], index=TICKERS)
+    assert call_live_state(prices, weights=six_points)["rule_action"].iloc[0] == 1.0
+    assert call_live_state(prices, weights=four_points)["rule_action"].iloc[0] == 0.0
+
+
+def test_unit_live_state_passes_the_clients_drawdown_and_weeks_through():
+    row = call_live_state(live_inputs(), drawdown=-0.08, weeks=3)
+    assert row["drawdown"].iloc[0] == pytest.approx(-0.08)
+    assert row["weeks_since_rebalance"].iloc[0] == 3
+
+
+def test_integration_live_state_columns_match_decision_table():
+    close, volume, market = live_inputs()
+    table = portfolio.build_decision_table(close, volume, market, TARGET, "2024-01-01", "2024-06-14", make_cfg())
+    row = call_live_state((close, volume, market))
+    assert list(row.columns) == list(table.drop(columns=["best_action"]).columns)
+
+
+def test_unit_live_state_index_is_the_last_date():
+    close, volume, market = live_inputs()
+    row = call_live_state((close, volume, market))
+    assert list(row.index) == [close.index[-1]]
+    assert row.index.name == "decision_date"
+
+
+@pytest.mark.parametrize("case, overrides, message", [
+    ("wrong tickers", {"weights": TARGET.rename({"BIL": "QQQ"})}, "tickers"),
+    ("weights sum to 0.9", {"weights": TARGET * 0.9}, "sum to 1"),
+    ("positive drawdown", {"drawdown": 0.1}, "drawdown"),
+    ("negative weeks", {"weeks": -1}, "weeks_since_rebalance"),
+    ("too little history", {}, "history"),
+])
+def test_unit_live_state_raises(case, overrides, message):
+    # 30 days cannot fill a 12-week return, so the market features are missing on the last date.
+    prices = live_inputs(periods=30) if case == "too little history" else live_inputs()
+    with pytest.raises(ValueError, match=message):
+        call_live_state(prices, **overrides)
