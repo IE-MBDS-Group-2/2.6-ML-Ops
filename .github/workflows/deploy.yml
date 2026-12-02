@@ -70,6 +70,8 @@ jobs:
     needs: [check-ref, guard]
     if: always() && needs.check-ref.outputs.mode == 'release' && needs.guard.result != 'failure' && needs.guard.result != 'cancelled'
     uses: ./.github/workflows/ci.yml
+    secrets:
+      DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
 
   publish:
     needs: [check-ref, ci]
