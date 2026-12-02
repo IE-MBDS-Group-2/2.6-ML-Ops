@@ -115,7 +115,7 @@ jobs:
         run: |
           docker build --build-arg GIT_COMMIT="$GITHUB_SHA" --build-arg APP_VERSION="$GITHUB_REF_NAME" \
             --build-arg MODEL_VERSION="$MODEL_VERSION" -t "$IMAGE:$GITHUB_SHA" .
-          echo "Model in the image: ${MODEL_VERSION:-none, the image serves today's rule}" >> "$GITHUB_STEP_SUMMARY"
+          echo "Model in the image: ${MODEL_VERSION:-none (the image serves the rule)}" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Push the commit tag and the release tag, then move :release (the host follows it)
         run: |
