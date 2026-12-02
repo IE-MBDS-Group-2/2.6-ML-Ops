@@ -18,7 +18,7 @@ Why it matters
 - Monitoring: answers go to W&B in batches (api.monitoring_batch_size) under a serve run; a tracking error is
   logged, never raised, so monitoring can never break serving
 - Wrong input is the client's to fix: 422 for a field that breaks the request model (with the allowed values),
-  400 with the pipeline's own message for data the pipeline cannot use; payloads are never logged
+  422 with the pipeline's own message for data the pipeline cannot use; payloads are never logged
 
 Tests     tests/test_api.py
 """
@@ -435,7 +435,7 @@ def recommend(body: PredictRequest, model: Pipeline | None, model_version: str, 
              cfg, the full config.
     Outputs: the D9 response.
     Why:     kept apart from the route so it can be tested and timed without HTTP.
-    Raises:  ValueError from any step (the route turns it into a 400 with the message).
+    Raises:  ValueError from any step (the route turns it into a 422 with the message).
     """
     names = cfg["positions"]
     weights, total = trades.positions_to_weights(_positions_frame(body, cfg), cfg["data"]["tickers"],
@@ -474,12 +474,12 @@ def health(http_request: Request) -> HealthResponse:
 
 @app.post("/predict", response_model=PredictResponse)
 def predict(body: PredictRequest, http_request: Request) -> PredictResponse:
-    """One recommendation for one portfolio. A ValueError from the pipeline becomes a 400 with its message.
+    """One recommendation for one portfolio. A ValueError from the pipeline becomes a 422 with its message.
 
     Inputs:  body, the validated request; http_request, the request, used to reach the model and the monitor.
     Outputs: PredictResponse; one monitoring row (as_of, recommendation, probability, fallback, model_version,
              latency_ms) is recorded.
-    Why:     the route only times the call, turns a pipeline error into a 400 and records the answer; the logic
+    Why:     the route only times the call, turns a pipeline error into a 422 and records the answer; the logic
              lives in recommend.
     """
     started = time.perf_counter()
@@ -488,7 +488,7 @@ def predict(body: PredictRequest, http_request: Request) -> PredictResponse:
         answer = recommend(body, state.model, state.model_version, CFG)
     except ValueError as error:
         logger.warning("Predict rejected for as_of %s: %s", body.as_of, error)
-        raise HTTPException(status_code=400, detail=str(error)) from error
+        raise HTTPException(status_code=422, detail=str(error)) from error
     latency_ms = (time.perf_counter() - started) * MS_PER_SECOND
     logger.info("Predict as_of %s: recommendation %.1f, fallback %s, latency %.1f ms",
                 answer.as_of, answer.recommendation, answer.fallback, latency_ms)

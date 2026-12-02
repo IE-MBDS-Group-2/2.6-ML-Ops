@@ -791,14 +791,14 @@ app = FastAPI(title="ETF rebalancing advisor", version=APP_VERSION)
 - Flow, **no new ML logic**: `trades.positions_to_weights`, then `clean_data.clean_dataframe`,
   `validate.validate_dataframe`, `clean_data.to_wide`, `features.compute_market_features`,
   `portfolio.live_state`, `infer.run_inference`, `infer.apply_fallback`, `trades.proposed_portfolio`,
-  `trades.trade_list`. A `ValueError` from any step becomes HTTP 400 with its message.
+  `trades.trade_list`. A `ValueError` from any step becomes HTTP 422 with its message.
 - Startup (lifespan): `config.load_config`, `config.load_env`, `logger.setup_logging`; model from `MODEL_SOURCE`
   (`local`: `utils.load_model(paths.model)`; `wandb`: `tracking.download_model`). No model: rule-only mode
   (D8, D12), `/health` still 200 with `policy: "rule"`.
 - Logs one INFO line per request (as_of, recommendation, fallback, latency in ms). Never logs the whole payload.
 - Tests (`tests/test_api.py`, FastAPI `TestClient`, offline): `/health` with and without a model; `/predict`
   returns the D9 fields; recommendation in {0.0, 0.5, 1.0}; trades sum to zero net value; missing field gives 422;
-  unknown ticker gives 422; too little history gives 400 with the message; rule-only mode answers with
+  unknown ticker gives 422; too little history gives 422 with the message; rule-only mode answers with
   `fallback: true`. Build the model in a fixture from tiny synthetic prices (no real data, no network).
 
 **Acceptance tests: write these first, then the code until they pass.**
@@ -810,7 +810,7 @@ app = FastAPI(title="ETF rebalancing advisor", version=APP_VERSION)
 | `test_integration_trades_net_to_zero` | the same request | buys minus sells is 0; proposed weights sum to 1 |
 | `test_integration_missing_field_is_422` | the request without `positions` | 422 naming the field |
 | `test_integration_unknown_ticker_is_422` | a position in a ticker not in the config | 422 naming the ticker |
-| `test_integration_too_little_history_is_400` | 10 days of prices | 400 with the message from the pipeline |
+| `test_integration_too_little_history_is_422` | 10 days of prices | 422 with the message from the pipeline |
 | `test_integration_wrong_choice_is_422` | `rebalancing_method: 'smrt'` | 422 listing the allowed values |
 | `test_integration_rule_only_mode_answers` | no model loaded | 200 with `fallback` true and `model_version` `rule` |
 | `test_unit_no_payload_in_the_logs` | one request with `caplog` | the log line has as_of, recommendation, latency; no prices, no positions |
