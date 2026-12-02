@@ -2,7 +2,13 @@ name: ci
 on:
   merge_group:
   # deploy.yml (#76) reruns this same CI on the release commit before deploying.
+  # A called workflow gets no secrets unless it declares them and the caller passes them: DagsHub refuses
+  # anonymous DVC reads (401), so without the token dvc pull fails (the v1.2.0 release run did).
   workflow_call:
+    secrets:
+      DAGSHUB_TOKEN:
+        description: "DagsHub token for dvc pull (deploy.yml passes only this secret)"
+        required: false
   pull_request:
     branches: [dev, main]
   push:

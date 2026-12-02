@@ -522,7 +522,8 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.2.0 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.1 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.0 | 2026-12-02 | Pilot A and DVC (as v1.2.1) | Its deploy failed at `dvc pull` in the release's CI: the called workflow got no DagsHub token and anonymous reads are refused, so no v1.2.0 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed in v1.2.1 |
 | v1.1.1 | 2026-12-02 | Fix: a missing `prod` alias builds the rule-only image instead of failing the release; a misspelt model name still fails it | Its deploy failed after the build, at the step-summary line (an apostrophe inside `${MODEL_VERSION:-...}`, a bash quoting error), so no v1.1.1 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed for v1.2.0 |
 | v1.1.0 | 2026-12-01 | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, retrain workflow, release guard, self-hosted GHCR deploy; the finding that timing is the wrong lever, so the service serves today's rule. Its deploy failed at the model fetch, so no v1.1.0 image exists: superseded by v1.1.1 | Not a rollback target: no image. `:release` still points at the v1.1.0-rc1 image, which keeps serving |
 | v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: the first image. It is the only image that serves today's rule, so it is v1.2.0's rollback target: keep its tag |
@@ -538,7 +539,12 @@ All notable changes, one entry per tag, in the [Keep a Changelog](https://keepac
 ### [Unreleased]
 - Nothing yet.
 
-### [1.2.0] - to come
+### [1.2.1] - to come
+The release that puts Pilot A live; same content as v1.2.0.
+#### Fixed
+- The release passes the DagsHub token to the CI it calls. A called workflow gets no secrets by default, and DagsHub refuses anonymous DVC reads (401), so the v1.2.0 release run failed at `dvc pull`.
+
+### [1.2.0] - 2026-12-02
 Pilot A, and the data under version control.
 #### Added
 - The pilot (decision D22): each week the model chooses between the approved mix and a committee-approved defensive mix. Validation 2020 to 2021: `max_drawdown_reduction` 0.48, so the gate is met and the model is saved and registered. The one-time test audit on 2022 to 2025 scores 0.18 (below 0.20) and the guards fail, so the release decision is "do not release" for general use. That decision is advisory: this is a pilot on one mandate, with a portfolio manager approving every switch.
