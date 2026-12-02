@@ -2,11 +2,19 @@ name: ci
 on:
   merge_group:
   # deploy.yml (#76) reruns this same CI on the release commit before deploying.
+  # A called workflow gets no secrets unless it declares them and the caller passes them: DagsHub refuses
+  # anonymous DVC reads (401), so without the token dvc pull fails (the v1.2.0 release run did).
   workflow_call:
+    secrets:
+      DAGSHUB_TOKEN:
+        description: "DagsHub token for dvc pull (deploy.yml passes only this secret)"
+        required: false
   pull_request:
     branches: [dev, main]
   push:
     branches: [dev, main]
+  # Run CI by hand on any branch (Actions > ci > Run workflow)
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -89,6 +97,16 @@ jobs:
           WANDB_MODE: disabled
           MODEL_SOURCE: local
         run: dvc repro
+
+      # The gate result of this exact run, on the run's summary page (the evidence a reviewer reads first).
+      - name: Write the quality gate result to the run summary
+        if: always()
+        run: |
+          echo "### Pipeline evidence for ${GITHUB_SHA::7}" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          grep -E "Quality gate|Test audit|Release decision" logs/pipeline.log >> "$GITHUB_STEP_SUMMARY" \
+            || echo "No gate result: the pipeline stopped earlier" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       # The committed dvc.lock must describe the code, config and data of this commit: every dependency (src,
       # config.yaml, both CSVs) must have the same hash in the lock after the run as in the committed file. A stale

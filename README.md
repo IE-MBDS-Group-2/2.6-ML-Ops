@@ -214,7 +214,17 @@ Both optimizers hold 45% to 48% in IEF when defensive, and the train years were 
 
 ---
 
-# 2.6-ML-Ops
+## 2.6-ML-Ops
+
+### Live links
+| What | Where |
+| --- | --- |
+| Live API (Swagger UI) | https://etf-api.mpholdings.co/docs |
+| Health: release, commit and model served | https://etf-api.mpholdings.co/health |
+| Data versions (DVC remote) | https://dagshub.com/smiggus/2.6-ML-Ops |
+| Experiments and model registry | W&B project `ie-mbds-group-2/etf-rebalancing`, model `rebalance-model` (alias `prod`) |
+| Release images | `ghcr.io/ie-mbds-group-2/etf-rebalancing-api` (one tag per release, plus `:release`) |
+| Business video | see "Business video" below |
 
 ## Project
 Weekly rebalancing advice for a balanced 5-ETF portfolio (SPY, EFA, IEF, GLD, BIL). A classifier recommends each Friday whether to rebalance to the approved mix or to move to a committee-approved defensive mix (decision D22, a pilot for one mandate; a portfolio manager approves every switch). If the model is unsure, today's rule applies instead.
@@ -291,7 +301,7 @@ The gate asks for one thing: on validation (2020 to 2021) the model's maximum dr
 
 - **The link.** Maximum drawdown is the deepest fall from a running peak. A week can only deepen it by ending below the previous high, that is, by making a new low. The reward charges exactly that: it subtracts `penalty_lambda` times the new drop below the previous high. So the label prefers the actions that avoid the steps that build the worst trough.
 - **The gap.** The label is picked one week at a time, while maximum drawdown belongs to the whole path. A week that makes no new low gives no drawdown signal at all, and the label there is decided by return and cost alone. The label is therefore a proxy for the gate's measure, not the measure itself.
-- **How the proxy was tested.** First, the perfect-hindsight ceiling: an agent that knows the future reduces maximum drawdown by only 0.0044 on 2007 to 2021, so no model that only chooses among the three rebalancing actions can reach 0.20. The limit is the action space, not the model. Second, the reinforcement learning agent, which optimises several weeks at once instead of one: median of 5 seeds +0.019 on validation, best seed +0.024. Third, the gate itself blocks every model, so today's rule serves (decision D8). That is the design working as intended, and we report it as it is.
+- **How the proxy was tested.** First, the perfect-hindsight ceiling: an agent that knows the future reduces maximum drawdown by only 0.0044 on 2007 to 2021, so no model that only chooses among the three rebalancing actions can reach 0.20. The limit is the action space, not the model. Second, the reinforcement learning agent, which optimises several weeks at once instead of one: median of 5 seeds +0.019 on validation, best seed +0.024. Third, the gate itself blocked every Stage 2 model, so today's rule served (decision D8); the Stage 3 pilot changes the action and passes (section 1). That is the design working as intended, and we report it as it is.
 - **What would close the gap.** Actions that can change the mix itself (dynamic weights within a mandate band), and a gate chosen on the training years instead of fixed in advance. More than three actions is the first step under "A stronger agent" in [Future work](#future-work); the other two come after it.
 - **What the pilot changed (D22).** It closes the first two gaps above and keeps the gate as it is. The new action changes how much risk the portfolio holds, which can move the worst loss. The label looks 13 weeks ahead, so it sees a drawdown as the multi-week episode it is. A penalty of 20 makes new lows dominate the reward, so the label is close to "which action avoids the deeper fall". The gate is then met on validation (0.48); the test audit (0.18) and the return given up are reported next to it.
 
@@ -339,7 +349,8 @@ At the firm: the quant analyst runs and monitors it, portfolio managers decide, 
 ### Version served
 | Item | Value |
 | --- | --- |
-| Served now | `GET /health` reports it: `version` (the release tag baked into the image, such as `v1.0.2`), `commit` (the exact commit), and `model_version` (`local:model.joblib`, a W&B name and alias such as `etf-rebalancing-model:prod`, or `rule` when no approved model is loaded) |
+| Served now | `GET /health` reports it: `version` (the release tag baked into the image, such as `v1.0.2`), `commit` (the exact commit), and `model_version` (`local:model.joblib`, the concrete W&B version baked in at release, such as `rebalance-model:v0`, or `rule` when no approved model is loaded) |
+| Prod model version | `rebalance-model:v0`: the D22 pilot model, alias `prod`, registered from W&B run `613scx7q` (validation 0.48, test audit 0.18), shipped from release v1.2.1 |
 | How it changes | Publishing a release builds the image and moves `:release`; the host pulls it. A rollback moves `:release` back to an earlier tag's image. Both are in "Releases and rollback" below |
 
 ## Install
@@ -375,7 +386,7 @@ cash returns as its risk-free return.
 The command updates `target_weights.calculated` in `config.yaml` and records the source
 checksum, return dates and machine-readable fit provenance. Submit the changes through a reviewed PR when
 retraining so the API reads the same versioned weights.
-No access to the snapshot? Make sample data instead: `python -m scripts.make_sample_prices`. The prices are random, every run logs that they are SYNTHETIC, and CI uses them. The script refuses to overwrite a file that already exists unless you pass `--force`, so it cannot replace the real snapshot by accident. Results on sample data mean nothing.
+No access to the snapshot? Make sample data instead: `python -m scripts.make_sample_prices`. The prices are random, every run logs that they are SYNTHETIC, and the unit tests use them (CI runs the pipeline on the real snapshot through `dvc pull`). The script refuses to overwrite a file that already exists unless you pass `--force`, so it cannot replace the real snapshot by accident. Results on sample data mean nothing.
 
 ## Run
 ```bash
@@ -439,7 +450,7 @@ curl -s -X POST http://127.0.0.1:8000/predict -H "Content-Type: application/json
 | `prices` | at least 61 trading days of the five ETFs (`api.min_history_days`) |
 | `target_method`, `rebalancing_method`, `portfolio_id` | optional; the defaults are the policy mix and our model (`config.yaml`) |
 
-You get back `recommendation` (0.0, 0.5 or 1.0), `fallback` (true when today's rule decided), `reason`, `proposed_portfolio` (ticker, weight, value), `trades` (ticker, side, value, weight before and after) and `model_version`. A field that breaks the request gives HTTP 422 with the allowed values. Data the pipeline cannot use gives HTTP 400 with the pipeline's own message. Prices and positions are never logged.
+You get back `recommendation` (1.0 = rebalance to the approved mix, 2.0 = move to the defensive mix; today's rule answers 0.0 or 1.0), `fallback` (true when today's rule decided), `reason`, `proposed_portfolio` (ticker, weight, value), `trades` (ticker, side, value, weight before and after) and `model_version`. A field that breaks the request gives HTTP 422 with the allowed values. Data the pipeline cannot use gives HTTP 422 with the pipeline's own message. Prices and positions are never logged.
 
 Check a running service end to end (works on a local run, a Docker run or the live URL):
 ```bash
@@ -454,7 +465,7 @@ It exits with 0 when `/health` is ok and `/predict` answers the sample request.
 pytest --cov=src --cov-branch
 flake8 --isolated --max-line-length=120 --extend-ignore=E203 src tests
 ```
-GitHub Actions runs both on every pull request and requires at least 90% coverage. Keep code lines at 100 characters or fewer.
+GitHub Actions runs both on every pull request and requires at least 90% coverage. Keep code lines at 120 characters or fewer (the flake8 setting).
 
 ## Run in Docker
 The API runs in one image with the exact package versions from `conda-lock.yml`. Install Docker Desktop first.
@@ -482,6 +493,19 @@ A release ships one image with the code and the model together, so a rollback ro
 If no version carries `prod`, the release still goes out: the image has no model and serves today's rule (`model_version: rule`). A wrong W&B key or entity stops the release instead. The fetch is read-only: only a person moves `prod`.
 
 Check by hand before a release: `WANDB_API_KEY=... WANDB_ENTITY=ie-mbds-group-2 python -m scripts.fetch_prod_model` prints the version it would ship.
+
+**One-time setup** (repository Settings > Secrets and variables > Actions; never in the repo):
+
+| Name | Kind | Read by | Purpose |
+| --- | --- | --- | --- |
+| `WANDB_API_KEY` | Secret | `deploy.yml` (publish) | Resolve and download the `prod` model at release time |
+| `WANDB_ENTITY` | Variable (`ie-mbds-group-2`) | `deploy.yml` (publish) | The W&B team that owns the project |
+| `DAGSHUB_TOKEN` | Secret | `ci.yml`, passed in by `deploy.yml` | `dvc pull` of the price snapshot (DagsHub refuses anonymous DVC reads) |
+| `DAGSHUB_USER` | Variable (`smiggus`) | `ci.yml` | The DagsHub user for `dvc pull` |
+| `SERVICE_URL` | Variable | `deploy.yml` (smoke test) | The public address of the service |
+| `WANDB_API_KEY` | Environment secret (`retrain`) | `retrain.yml` | Logging the scheduled retrain on the self-hosted runner |
+
+Branch rules: `dev` and `main` require a reviewed pull request and the `lint-and-test` check; `dev` merges through a merge queue. Releases are published from `main` only (`release-guard.yml`).
 
 ## Monitoring
 The live service sends its answers to Weights & Biases so the team can see when the model stops helping.
@@ -516,13 +540,17 @@ The course defaults, and where this project differs.
 | Data versioning | DVC with DagsHub | DVC with DagsHub, as the course default. The price CSVs live on a public DagsHub repository (https://dagshub.com/smiggus/2.6-ML-Ops); Git keeps the `.dvc` pointers, `dvc.yaml` and `dvc.lock`. CI runs `dvc pull` and `dvc repro` and fails if `dvc.lock` changes |
 | Experiment tracking and model registry | Weights & Biases | Weights & Biases, as the course default (project `etf-rebalancing`, alias `prod`) |
 | CI | GitHub Actions | GitHub Actions, with a merge queue on `dev` |
+| Release check | Smoke test the image, then deploy | The built image is smoke-tested on the runner before it is pushed, then the live service is smoke-tested after the host switches. A pre-release (a dry run) never moves `:release` |
+| Failed gate | Raise before `save_model()` | `main.py` saves and registers nothing when the gate fails and the service keeps today's rule (decision D8), so the run ends normally with a clear "gate NOT met" log line instead of an error. `dvc repro` still stops then, because `models/model.joblib` is a declared output |
+| Invalid requests | HTTP 422 | HTTP 422 for a body that breaks the contract (Pydantic, `extra="forbid"`) and for data the pipeline cannot use, with the pipeline's message |
 
 ## Releases and rollback
 A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`) refuses a full release whose commit is not on `main`; a pre-release (a dry run from `dev`) skips that check. A rollback is a manual run of the deploy workflow from an earlier tag: it moves `:release` to that tag's existing image, with no rebuild.
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.2.0 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.1 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.0 | 2026-12-02 | Pilot A and DVC (as v1.2.1) | Its deploy failed at `dvc pull` in the release's CI: the called workflow got no DagsHub token and anonymous reads are refused, so no v1.2.0 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed in v1.2.1 |
 | v1.1.1 | 2026-12-02 | Fix: a missing `prod` alias builds the rule-only image instead of failing the release; a misspelt model name still fails it | Its deploy failed after the build, at the step-summary line (an apostrophe inside `${MODEL_VERSION:-...}`, a bash quoting error), so no v1.1.1 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed for v1.2.0 |
 | v1.1.0 | 2026-12-01 | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, retrain workflow, release guard, self-hosted GHCR deploy; the finding that timing is the wrong lever, so the service serves today's rule. Its deploy failed at the model fetch, so no v1.1.0 image exists: superseded by v1.1.1 | Not a rollback target: no image. `:release` still points at the v1.1.0-rc1 image, which keeps serving |
 | v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: the first image. It is the only image that serves today's rule, so it is v1.2.0's rollback target: keep its tag |
@@ -538,7 +566,12 @@ All notable changes, one entry per tag, in the [Keep a Changelog](https://keepac
 ### [Unreleased]
 - Nothing yet.
 
-### [1.2.0] - to come
+### [1.2.1] - to come
+The release that puts Pilot A live; same content as v1.2.0.
+#### Fixed
+- The release passes the DagsHub token to the CI it calls. A called workflow gets no secrets by default, and DagsHub refuses anonymous DVC reads (401), so the v1.2.0 release run failed at `dvc pull`.
+
+### [1.2.0] - 2026-12-02
 Pilot A, and the data under version control.
 #### Added
 - The pilot (decision D22): each week the model chooses between the approved mix and a committee-approved defensive mix. Validation 2020 to 2021: `max_drawdown_reduction` 0.48, so the gate is met and the model is saved and registered. The one-time test audit on 2022 to 2025 scores 0.18 (below 0.20) and the guards fail, so the release decision is "do not release" for general use. That decision is advisory: this is a pilot on one mandate, with a portfolio manager approving every switch.
@@ -594,11 +627,17 @@ Link to come: *(placeholder)*
 ├── TEAM_BRIEF.md         # agreed settings, decisions, owners
 ├── config.yaml           # every non-secret setting
 ├── environment.yml       # conda environment
+├── dvc.yaml, dvc.lock    # the pipeline as one DVC stage; the exact code, config and data of the last run
+├── data/raw/prices.csv.dvc, data/inference/prices_latest.csv.dvc   # DVC pointers; the CSVs live on DagsHub
 ├── docs/                 # MODULE_SPECS.md: the module contract; DEPLOY.md, RETRAIN.md: runbooks
-├── scripts/              # fetch_prices.py: makes the price snapshot; monitor_report.py: weekly drift and fallback run
-├── src/                  # one module per job, main.py runs them all
-├── tests/                # automated tests
-└── .github/workflows/    # ci.yml: lint-and-test; deploy.yml; retrain.yml
+├── scripts/              # fetch_prices.py: makes the snapshot; fit_targets.py: refits targets; fetch_prod_model.py:
+│                         # the prod model at release; smoke_test.py: live checks; sample_request.json: a /predict body;
+│                         # monitor_report.py: weekly drift and fallback run
+├── src/                  # one module per job, main.py runs them all; api.py serves /health and /predict
+├── tests/                # automated tests (unit and integration, plus the workflows' shell steps)
+├── Dockerfile, .dockerignore   # the serving image, built from conda-lock.yml
+└── .github/workflows/    # ci.yml: lint, pipeline (dvc repro), tests, docker build; deploy.yml: release and rollback;
+                          # release-guard.yml: a release must be on main; retrain.yml: scheduled retraining
 ```
 
 ## Team and module owners

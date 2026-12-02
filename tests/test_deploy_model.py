@@ -29,3 +29,13 @@ def test_unit_the_image_copies_only_the_model_file_and_serves_it_locally():
     assert "COPY --chown=$MAMBA_USER:$MAMBA_USER model[s] /app/models/" in dockerfile
     assert "MODEL_SOURCE=local" in dockerfile and "MODEL_VERSION=$MODEL_VERSION" in dockerfile
     assert "!models/model.joblib" in ignore and "!models/" not in ignore
+
+
+def test_unit_the_release_passes_the_dagshub_token_to_the_ci_it_calls():
+    # A called workflow gets no secrets by default; without the token dvc pull fails (the v1.2.0 release run did)
+    workflows = ROOT / ".github" / "workflows"
+    deploy = yaml.safe_load((workflows / "deploy.yml").read_text(encoding="utf-8"))
+    ci = yaml.safe_load((workflows / "ci.yml").read_text(encoding="utf-8"))
+    triggers = ci.get("on", ci.get(True))
+    assert "DAGSHUB_TOKEN" in triggers["workflow_call"]["secrets"]
+    assert deploy["jobs"]["ci"]["secrets"]["DAGSHUB_TOKEN"] == "${{ secrets.DAGSHUB_TOKEN }}"

@@ -218,26 +218,26 @@ def test_integration_wrong_choice_is_422(start_app):
         assert allowed in response.text
 
 
-def test_integration_too_little_history_is_400(start_app):
+def test_integration_too_little_history_is_422(start_app):
     with start_app(None) as client:
         response = client.post("/predict", json=request_body(periods=10))
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "Only 10 trading days" in response.json()["detail"]
 
 
-def test_integration_no_prices_on_as_of_is_400(start_app):
+def test_integration_no_prices_on_as_of_is_422(start_app):
     with start_app(None) as client:
         response = client.post("/predict", json=request_body(as_of="2024-05-20"))
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "as_of 2024-05-20" in response.json()["detail"]
 
 
-def test_integration_repeated_ticker_is_400(start_app):
+def test_integration_repeated_ticker_is_422(start_app):
     body = request_body()
     body["positions"].append({"ticker": "SPY", "market_value": 10.0})
     with start_app(None) as client:
         response = client.post("/predict", json=body)
-    assert response.status_code == 400
+    assert response.status_code == 422
     assert "SPY" in response.json()["detail"]
 
 
@@ -246,7 +246,7 @@ def test_integration_bad_prices_are_400(start_app):
     body["prices"][0][COLS["close_column"]] = -1.0
     with start_app(None) as client:
         response = client.post("/predict", json=body)
-    assert response.status_code == 400
+    assert response.status_code == 422
 
 
 @pytest.mark.parametrize("target_method", config.CALCULATED_TARGETS)

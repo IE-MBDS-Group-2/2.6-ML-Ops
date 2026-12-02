@@ -70,6 +70,8 @@ jobs:
     needs: [check-ref, guard]
     if: always() && needs.check-ref.outputs.mode == 'release' && needs.guard.result != 'failure' && needs.guard.result != 'cancelled'
     uses: ./.github/workflows/ci.yml
+    secrets:
+      DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
 
   publish:
     needs: [check-ref, ci]
@@ -117,13 +119,31 @@ jobs:
             --build-arg MODEL_VERSION="$MODEL_VERSION" -t "$IMAGE:$GITHUB_SHA" .
           echo "Model in the image: ${MODEL_VERSION:-none (the image serves the rule)}" >> "$GITHUB_STEP_SUMMARY"
 
+      # The image is tested before anyone can pull it: the same smoke test the live service gets, on this runner.
+      - name: Smoke test the built image before it is pushed
+        run: |
+          docker run -d --name candidate -p 8000:8000 "$IMAGE:$GITHUB_SHA"
+          if ! python scripts/smoke_test.py --url http://127.0.0.1:8000 --expect-commit "$GITHUB_SHA" \
+              --expect-version "$GITHUB_REF_NAME" --timeout 180 --interval 5; then
+            docker logs candidate
+            exit 1
+          fi
+          docker rm -f candidate
+
+      # A pre-release (a dry run) pushes its own tags but never moves :release, so only a release from main goes live.
       - name: Push the commit tag and the release tag, then move :release (the host follows it)
+        env:
+          PRERELEASE: ${{ github.event.release.prerelease }}
         run: |
           docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:$GITHUB_REF_NAME"
-          docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:release"
           docker push "$IMAGE:$GITHUB_SHA"
           docker push "$IMAGE:$GITHUB_REF_NAME"
-          docker push "$IMAGE:release"
+          if [ "$PRERELEASE" = "true" ]; then
+            echo "Pre-release: :release not moved, the live service is unchanged" >> "$GITHUB_STEP_SUMMARY"
+          else
+            docker tag "$IMAGE:$GITHUB_SHA" "$IMAGE:release"
+            docker push "$IMAGE:release"
+          fi
 
   rollback:
     needs: check-ref
@@ -152,7 +172,7 @@ jobs:
 
   smoke-test:
     needs: [check-ref, publish, rollback]
-    if: always() && (needs.publish.result == 'success' || needs.rollback.result == 'success')
+    if: always() && !github.event.release.prerelease && (needs.publish.result == 'success' || needs.rollback.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
