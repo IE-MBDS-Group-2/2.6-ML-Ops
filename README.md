@@ -549,7 +549,9 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.2.1 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.3 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.2 | 2026-12-02 | v1.2.1's code, released after `prod` moved to `rebalance-model:v0` | Its deploy stopped at the pre-push smoke test: the pilot model answered 2.0 (defensive), which the check did not yet allow. Nothing was pushed; live stayed on v1.2.1. Fixed in v1.2.3 |
+| v1.2.1 | 2026-12-02 | Pilot A code, DVC, release fixes, 422 contract, pre-push smoke test | Live, serving today's rule: no version had the `prod` alias at release time. Rollback target: v1.1.0-rc1 |
 | v1.2.0 | 2026-12-02 | Pilot A and DVC (as v1.2.1) | Its deploy failed at `dvc pull` in the release's CI: the called workflow got no DagsHub token and anonymous reads are refused, so no v1.2.0 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed in v1.2.1 |
 | v1.1.1 | 2026-12-02 | Fix: a missing `prod` alias builds the rule-only image instead of failing the release; a misspelt model name still fails it | Its deploy failed after the build, at the step-summary line (an apostrophe inside `${MODEL_VERSION:-...}`, a bash quoting error), so no v1.1.1 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed for v1.2.0 |
 | v1.1.0 | 2026-12-01 | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, retrain workflow, release guard, self-hosted GHCR deploy; the finding that timing is the wrong lever, so the service serves today's rule. Its deploy failed at the model fetch, so no v1.1.0 image exists: superseded by v1.1.1 | Not a rollback target: no image. `:release` still points at the v1.1.0-rc1 image, which keeps serving |
@@ -566,7 +568,15 @@ All notable changes, one entry per tag, in the [Keep a Changelog](https://keepac
 ### [Unreleased]
 - Nothing yet.
 
-### [1.2.1] - to come
+### [1.2.3] - to come
+The release that puts the pilot model live; same content as v1.2.1, with `prod` on `rebalance-model:v0`.
+#### Fixed
+- The smoke test accepts 2.0 (move to the defensive mix). v1.2.2's image carried the pilot model, which answered 2.0 on the sample request, and the check that runs before the push still allowed only 0.0, 0.5 and 1.0, so the image was not pushed and the live service stayed on v1.2.1.
+
+### [1.2.2] - 2026-12-02
+Same code as v1.2.1, released after a person moved `prod` to `rebalance-model:v0`. Its deploy stopped at the pre-push smoke test (fixed in v1.2.3).
+
+### [1.2.1] - 2026-12-02
 The release that puts Pilot A live; same content as v1.2.0.
 #### Fixed
 - The release passes the DagsHub token to the CI it calls. A called workflow gets no secrets by default, and DagsHub refuses anonymous DVC reads (401), so the v1.2.0 release run failed at `dvc pull`.

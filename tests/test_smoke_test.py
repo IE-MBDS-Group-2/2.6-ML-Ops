@@ -219,3 +219,8 @@ def test_unit_sample_request_uses_the_ci_generator():
     dates = sorted({record[columns["date_column"]] for record in body["prices"]})
     assert len(dates) == 70 and dates[-1] == body["as_of"]
     assert {record[columns["ticker_column"]] for record in body["prices"]} == set(cfg["data"]["tickers"])
+
+
+def test_unit_the_defensive_move_is_a_valid_recommendation(stub):
+    # D22: the pilot model answers 2.0 (move to the defensive mix); v1.2.2's pre-push check rejected it
+    assert run(stub(predict=(200, {**ANSWER, "recommendation": 2.0}))) == 0
