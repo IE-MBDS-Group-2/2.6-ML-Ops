@@ -1,0 +1,6 @@
+# Patterns DVC should ignore (faster, and stable hashes)
+# https://dvc.org/doc/user-guide/dvcignore
+
+# Python caches change on every run and are not pipeline inputs
+__pycache__/
+*.pyc

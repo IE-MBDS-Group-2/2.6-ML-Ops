@@ -153,39 +153,98 @@ Added in Stage 3. The business case above is unchanged, as submitted. This part 
 | 13. Daily or weekly challengers; project name | **Open** |
 | 14. Three actions or two | **Answered:** on the train years (643 weeks) the best action is no trade 55.4% and full rebalance 44.6%; the half step is never best (0.0%). Validation (104 weeks): 51.0% / 49.0% / 0.0% |
 
+### Stage 3 finding and the pilot (decision D22, 26 Nov 2026)
+Added after the tables above. The business case, the metric, the 0.20 threshold and the data split are unchanged. This part tells what Stage 3 found and the pilot that follows from it.
+
+**The finding: timing is the wrong lever.** The original design gave the model one tool: decide *when* to move back to the fixed approved mix. The gate rejected that model (-0.047: a 4.7% deeper worst loss than today's rule), and a perfect-hindsight agent with the same tool improves the worst loss by only 0.0044. Drawdown risk is not managed by when the portfolio is rebalanced; it is managed by how much risk the portfolio holds. The gate did its job: it kept a model that would have made losses worse away from the desk.
+
+**The pilot: the lever the desk actually uses.** Portfolio managers manage drawdowns by de-risking within the mandate when markets turn. The pilot gives the model that lever and keeps the same target:
+
+- **Actions:** each week, rebalance fully to the approved mix (1.0) or move fully to a committee-approved defensive mix (2.0): SPY 20%, EFA 10%, IEF 30%, GLD 10%, BIL 30% (equities from 60% to 30%). "No trade" and the half step are no longer model actions; today's rule still uses them.
+- **Why cash-led:** in a rate shock (late 2016 inside the train years, 2022 in the test years) bonds fall with equities. A bond-heavy defensive mix was tried first and lost in 2016.
+- **Scope:** one mandate that has approved the 30% to 60% equity band. A portfolio manager approves every switch; the API's reason names the risk readings the model reacted to.
+- **Label:** the best action over the next 13 weeks (`portfolio.reward.horizon`), with `penalty_lambda` raised from 1 to 20 so that new drops below the previous high dominate the reward. One-week labels turned out to be noise. The last 13 training decisions are dropped because their labels reach into validation.
+- **Inputs:** five risk readings (`features.model_inputs`): SPY and EFA 20-day volatility, SPY and EFA 12-week return, and the portfolio's drop from its peak.
+
+**How it was chosen.** Every setting was chosen on the train years only, by walk-forward (seven yearly blocks, 2013 to 2019, each scored by a model trained on the years before it). The rule: the highest median `max_drawdown_reduction`, with no year below -0.05.
+
+| Candidate (train years, walk-forward) | Median | Worst year |
+| --- | --- | --- |
+| Three actions (no trade, rebalance, defensive), one-week label, `penalty_lambda` 1, all inputs, bond-heavy mix | +0.003 | -0.342 |
+| Same with a 4, 8 or 13-week label | -0.019 to -0.066 | down to -0.554 |
+| Rebalance or defensive, `penalty_lambda` 5 or 20, 4 or 13 weeks, all inputs, bond-heavy mix | +0.003 to +0.100 | -0.342 at best |
+| Rebalance or defensive, `penalty_lambda` 20, 13 weeks, cash-led mix, two volatility inputs | +0.103 | -0.097 |
+| **Rebalance or defensive, `penalty_lambda` 20, 13 weeks, cash-led mix, five risk inputs (chosen)** | **+0.131** | **-0.012** |
+| Same with `penalty_lambda` 5 and 4 weeks | +0.006 to +0.031 | -0.158 at worst |
+
+**What we looked at, and when.** Validation was run twice: first for a three-action version with a one-week label (-0.017, gate not met), which is why longer horizons were tried, then once for the chosen settings. Passing the gate triggered the one-time test audit on 2022 to 2025. No setting was changed after either result.
+
+**Results** (one run of `python -m src.main` on the official snapshot):
+
+| | Today's rule | Pilot model |
+| --- | --- | --- |
+| Validation 2020 to 2021: max drawdown | -18.7% | **-9.7%** |
+| Validation: `max_drawdown_reduction` | | **0.48, gate met** |
+| Validation: annual return | 13.7% | 7.9% |
+| Validation: annual trading cost | 0.025% | 0.15% |
+| Test 2022 to 2025 (audit, run once): max drawdown | -20.1% | -16.5% |
+| Test: `max_drawdown_reduction` | | 0.18, below 0.20 |
+| Test: annual return | 7.8% | 5.8% |
+| Test: annual trading cost | 0.01% | 0.58% |
+
+- **All three guards fail** on validation: return shortfall 0.058 (limit 0.0025), cost ratio 5.9 (limit 2.0), tracking error 0.066 (limit 0.012).
+- **The release decision on the test years is "do not release"**, for four reasons: the gate on test (0.18), return shortfall 0.020, cost ratio 39.2 and tracking error 0.033.
+- **It behaves like insurance, mostly by holding less equity.** 87% of the training labels are "defensive", so the model is defensive much of the time. It halved the worst loss in the COVID crash and cut it by 18% on 2022 to 2025, for 2 to 6 points of return a year.
+- **A simple rule does almost as well.** Going defensive whenever SPY's 20-day volatility is above its 60th percentile on the train years gives +0.47, +0.38 and +0.61 in 2009, 2010 and 2011, +0.23 in 2018, and close to 0 in calm years (worst -0.02). It is the challenger any future model must beat.
+
+**Why it ships as a pilot.** The course gate is the validation gate, and it is met, so the model is saved, registered and can carry the `prod` alias. The test audit and the guards say it is not ready to replace today's rule across the firm, and we do not claim that. The business decision is narrower: run it on one mandate, with a manager approving every switch, and decide after the pilot whether the protection is worth the return given up. The release decision is advisory for this pilot; v1.1.0 (today's rule) stays one rollback away.
+
+**What we do not claim.** Not better risk-adjusted return (the test Sharpe is lower: 0.61 against 0.72), not a market forecast, not autonomous trading, and not a result on any hedge other than the five ETFs.
+
+**Next: pilot B, an optimizer within approved bands.** In a standalone simulation on the train years (not this pipeline, and with the volatility rule above as the "when"), letting an optimizer choose the defensive mix inside committee-approved bands (SPY 15 to 40%, EFA 5 to 20%, IEF 20 to 50%, GLD 0 to 15%, cash 0 to 30%) did better than the fixed mix:
+
+| 2008 to 2019, standalone simulation | Worst loss reduction | Annual return |
+| --- | --- | --- |
+| Today's rule | | 6.3% |
+| Fixed cash-led mix (pilot A) | 0.48 | 5.9% |
+| Risk parity within bands | 0.60 | 6.4% |
+| Minimum variance within bands | 0.67 | 5.4% |
+
+Both optimizers hold 45% to 48% in IEF when defensive, and the train years were years of falling rates, which flatter bonds. So pilot B would run in shadow (logged next to pilot A, never acted on) with a duration cap, and replace pilot A only after it beats it through the same gate.
+
 ---
 
 # 2.6-ML-Ops
 
 ## Project
-Weekly rebalancing advice for a balanced 5-ETF portfolio (SPY, EFA, IEF, GLD, BIL). A classifier predicts the best action each Friday: move 0%, 50% or 100% of the way back to the target weights. If the model is unsure, today's rule applies instead.
+Weekly rebalancing advice for a balanced 5-ETF portfolio (SPY, EFA, IEF, GLD, BIL). A classifier recommends each Friday whether to rebalance to the approved mix or to move to a committee-approved defensive mix (decision D22, a pilot for one mandate; a portfolio manager approves every switch). If the model is unsure, today's rule applies instead.
 
-The Stage 2 quality gate is `max_drawdown_reduction >= 0.20` on validation (2020 to 2021). On the current data the gate is not met (see section 1).
+The quality gate is `max_drawdown_reduction >= 0.20` on validation (2020 to 2021). The Stage 2 timing model does not meet it; the D22 pilot model does (0.48), at a cost in return. See "Stage 3 finding and the pilot" in section 1.
 
 ## Model card
 
 ### Purpose and users
-At each review (weekly by default) the model recommends one of three actions for the balanced 5-ETF portfolio: leave it (0.0), rebalance halfway back to target (0.5) or rebalance fully (1.0). Portfolio managers decide and approve every trade. The quant analyst runs the weekly batch and watches the model. The Investment Committee approves large changes. These roles are assumptions of the business case.
+At each review (weekly by default) the pilot model (decision D22) recommends one of two actions for the balanced 5-ETF portfolio: rebalance fully to the approved mix (1.0) or move fully to the committee-approved defensive mix (2.0). The Stage 2 model chose among leave it (0.0), rebalance halfway (0.5) and rebalance fully (1.0). Portfolio managers decide and approve every trade. The quant analyst runs the weekly batch and watches the model. The Investment Committee approves large changes. These roles are assumptions of the business case.
 
-The model only decides *when and how much* to return to targets that the fund sets. It does not choose the targets or the assets, and it is not tactical allocation. It is not meant for other tickers or portfolios, for use without human approval, or for real money: the client is hypothetical.
+The model only decides *when* to de-risk to a mix the committee approved. It does not choose the targets, the defensive mix or the assets; that de-risking is a narrow, pre-approved form of tactical allocation, run as a pilot on one mandate. It is not meant for other tickers or portfolios, for use without human approval, or for real money: the client is hypothetical.
 
 ### Data
 | Item | Value |
 | --- | --- |
 | Source | Yahoo Finance daily prices (close and volume) for SPY, EFA, IEF, GLD and BIL, through `yfinance`. The yfinance documentation says the Yahoo Finance API is for personal use only, so a real firm would need a licensed source |
-| Snapshot | 4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded on 11 Nov 2026. Shared directly with the team, never committed to Git |
+| Snapshot | 4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded on 11 Nov 2026. Versioned with DVC and stored on DagsHub (public: https://dagshub.com/smiggus/2.6-ML-Ops); Git keeps only the small `.dvc` pointer files, never the CSVs |
 | Raw file checksum | `data/raw/prices.csv`: SHA-256 `3cce101c20eb1bcd5f453176affaa3c7f4a3f470a89973de47617134d6705526` |
 | Inference file checksum | `data/inference/prices_latest.csv`, the last 300 trading days of the same snapshot (2024-10-21 to 2025-12-31): SHA-256 `b5adf3d40afbf760afcb1527c07821064099a7587573b67a8d5ee3f02515e0f3` |
 | Split | By date. Train 2007-09-07 to 2019-12-31 (includes the 2008 crash), validation 2020 to 2021, test 2022 to 2025 (sealed: read once, at the release decision) |
 | Checks on every run | All five tickers present, the same dates for every ticker, close above 0, no missing values, no daily move above 25%. Any failure stops the run |
 
-A new download gives slightly different prices and so a different checksum. Use the shared file and do not re-run `scripts/fetch_prices.py` unless you mean to make a new snapshot.
+A new download gives slightly different prices and so a different checksum. Use the versioned file (`dvc pull`) and do not re-run `scripts/fetch_prices.py` unless you mean to make a new snapshot.
 
 ### Model and features
 - **Default model** (`model.type: classifier`): a multinomial logistic regression with balanced class weights and a fixed seed (42). It is fast, repeatable and easy to explain to a portfolio manager. Balanced weights stop it defaulting to the most common action.
 - **Challenger** (`model.type: fitted_q`): a reinforcement learning agent (fitted Q iteration, scikit-learn only). It is meant to go through the same gate as the classifier. `main.py` runs it when `model.type` is `fitted_q`, or reports it next to the classifier when `rl.enabled` is true (#102). The shipped setting is `classifier`.
-- **Inputs**, all known at the close of the review day: for each ETF the current weight and its drift from target, plus the 4-week and 12-week return and the 20-day volatility; for the portfolio the drop since its last high, the weeks since the last rebalance and the estimated cost of a full rebalance.
-- **What it learns**: the action with the best reward for the coming window. Reward = the window's portfolio return, minus 0.1% of the value traded, minus a penalty for new drops below the previous high.
+- **Inputs** (`features.model_inputs`, decision D22), all known at the close of the review day: SPY and EFA 20-day volatility, SPY and EFA 12-week return, and the portfolio's drop since its last high. The decision table still holds every state column (weights, drift, 4-week returns, weeks since rebalance, cost of a full rebalance); the Stage 2 model used them all.
+- **What it learns**: the action with the best reward over the next 13 weeks (`portfolio.reward.horizon`). Reward = that window's portfolio return, minus 0.1% of the value traded, minus 20 times (`penalty_lambda`) the new drop below the previous high. Stage 2 used one week and a penalty of 1.
 - **Fallback**: if the model's probability for its preferred action is below 60%, or an input is missing, today's rule applies instead.
 
 ### Calculated allocation targets
@@ -222,8 +281,10 @@ A model is only saved, registered and served if `max_drawdown_reduction >= 0.20`
 | Today's rule | -18.7% |
 | Stage 2 classifier | -19.6% |
 | `max_drawdown_reduction` | **-0.047, gate NOT met** (needs 0.20 or more) |
+| D22 pilot model (two actions, 13-week label, five risk inputs) | -9.7% |
+| `max_drawdown_reduction` | **0.48, gate met** |
 
-So the Stage 2 classifier is not saved, not registered and not shipped. Until a model passes, the live service answers with today's rule and says so in its reply. We report this result as it is and do not tune the model on the validation years until it passes. Stage 3 adds the reinforcement learning agent, simple-rule challengers and benchmark portfolios, and a release decision on 2022 to 2025 that runs once.
+The Stage 2 classifier is not saved, not registered and not shipped. The D22 pilot model is: its guards, the test audit and how it was chosen are in section 1, "Stage 3 finding and the pilot". Without a model that passed, the live service answers with today's rule and says so in its reply (release v1.1.0). We did not tune the Stage 2 model on the validation years; the pilot changed the decision the model makes, chose every setting on the train years, and discloses each look at validation and test. Stage 3 adds the reinforcement learning agent, simple-rule challengers and benchmark portfolios, and a release decision on 2022 to 2025 that runs once.
 
 ### Why the label serves the gate
 The gate asks for one thing: on validation (2020 to 2021) the model's maximum drawdown must be at least 20% smaller than today's rule (`max_drawdown_reduction >= 0.20`). The label is chosen to push in that direction, and it is worth saying how far it can.
@@ -232,6 +293,7 @@ The gate asks for one thing: on validation (2020 to 2021) the model's maximum dr
 - **The gap.** The label is picked one week at a time, while maximum drawdown belongs to the whole path. A week that makes no new low gives no drawdown signal at all, and the label there is decided by return and cost alone. The label is therefore a proxy for the gate's measure, not the measure itself.
 - **How the proxy was tested.** First, the perfect-hindsight ceiling: an agent that knows the future reduces maximum drawdown by only 0.0044 on 2007 to 2021, so no model that only chooses among the three rebalancing actions can reach 0.20. The limit is the action space, not the model. Second, the reinforcement learning agent, which optimises several weeks at once instead of one: median of 5 seeds +0.019 on validation, best seed +0.024. Third, the gate itself blocks every model, so today's rule serves (decision D8). That is the design working as intended, and we report it as it is.
 - **What would close the gap.** Actions that can change the mix itself (dynamic weights within a mandate band), and a gate chosen on the training years instead of fixed in advance. More than three actions is the first step under "A stronger agent" in [Future work](#future-work); the other two come after it.
+- **What the pilot changed (D22).** It closes the first two gaps above and keeps the gate as it is. The new action changes how much risk the portfolio holds, which can move the worst loss. The label looks 13 weeks ahead, so it sees a drawdown as the multi-week episode it is. A penalty of 20 makes new lows dominate the reward, so the label is close to "which action avoids the deeper fall". The gate is then met on validation (0.48); the test audit (0.18) and the return given up are reported next to it.
 
 The metric (`max_drawdown_reduction`), the threshold (0.20) and the direction (at least, on validation) are the same here, in `TEAM_BRIEF.md` and in `config.yaml` (`quality_gate`).
 
@@ -252,7 +314,9 @@ Train years only, shipped settings; each year scored by a model trained on the y
 ### Known limits
 - **Little evidence.** Validation contains the COVID crash, one stress episode, and there are only about 950 weekly decisions in total (estimate).
 - **Flat costs.** Trading costs are a flat 0.1% of the value traded. Commission, slippage and market impact are a sensitivity check, not the default.
-- **The half step never wins.** On the train years the best action is no trade 55.4% and full rebalance 44.6% of the time, and the half step 0.0%; on validation 51.0%, 49.0% and 0.0%.
+- **The half step never wins.** On the train years the best action is no trade 55.4% and full rebalance 44.6% of the time, and the half step 0.0%; on validation 51.0%, 49.0% and 0.0%. The D22 pilot drops it.
+- **The pilot is insurance, not skill.** 87% of its training labels are "defensive"; it gives up 2 to 6 points of annual return, trades more than today's rule, fails all three guards and scores 0.18 on the test audit. It is a pilot on one mandate, not a replacement for today's rule.
+- **Rates.** The defensive mix holds 30% IEF. In a year like 2022, when bonds and equities fall together, that part does not protect.
 - **"Confidence" is a probability**, the model's probability for its preferred action. It is not a calibrated confidence.
 - **Narrow scope.** Five ETFs, long only, fixed target weights. Positions in any other ticker are rejected.
 - **Hypothetical client, public prices.** Nothing here has been tested with real money or real client data.
@@ -286,11 +350,16 @@ conda activate mlops-group2
 This works on macOS, Windows and Linux. CI, Docker and the live service use the exact versions in `conda-lock.yml`. That file is made for Linux only (`linux-64`), so on a Mac or a Windows PC use the command above, or run the Docker image below. On Linux: `conda-lock install -n mlops-group2 conda-lock.yml`.
 
 ## Get the data
-The pipeline never downloads data. Use the `prices.csv` that Ricardo shares with the team. It is not in Git, because Yahoo's API is for personal use only.
+The pipeline never downloads data. The price snapshot is versioned with DVC and stored on DagsHub, a public repository (https://dagshub.com/smiggus/2.6-ML-Ops), so reading it needs no account or token. The CSVs are not in Git, because Yahoo's API is for personal use only; Git keeps the `.dvc` pointer files and `dvc.lock`.
 
-1. Create the folders (Git does not keep empty folders): `mkdir -p data/raw data/inference` (Windows: `mkdir data\raw data\inference`). Put the file at `data/raw/prices.csv`.
-2. Check its SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`.
-3. The run also reads `data/inference/prices_latest.csv`, the last 300 trading days of the same snapshot. Ask Ricardo for it too, and check its SHA-256 in the same table.
+```bash
+dvc pull      # downloads data/raw/prices.csv and data/inference/prices_latest.csv
+dvc repro     # runs the pipeline (python -m src.main) only if code, config or data changed, and updates dvc.lock
+dvc status    # "Data and pipeline are up to date" when dvc.lock matches code, config and data
+```
+
+1. After `dvc pull`, check each file's SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`. Expected: `3cce101c...` for the raw file and `b5adf3d4...` for `data/inference/prices_latest.csv` (the last 300 trading days of the same snapshot).
+2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores. Never put the token in a tracked file.
 
 Run `python scripts/fetch_prices.py` only to make a new snapshot. Downloads differ over time, so a new file has a different checksum and gives different results.
 
@@ -444,7 +513,7 @@ The course defaults, and where this project differs.
 | Area | Course default | This project |
 | --- | --- | --- |
 | Hosting | Render | Self-hosted. The release workflow pushes the image to GHCR (`ghcr.io/ie-mbds-group-2/etf-rebalancing-api`) and the host pulls `:release`, tests a canary, then switches. Runbook: `docs/DEPLOY.md` |
-| Data versioning | DVC with DagsHub | Not set up: the price snapshot is shared directly and checked by its SHA-256 (model card, "Data"). Whether to adopt DVC and DagsHub is an open decision |
+| Data versioning | DVC with DagsHub | DVC with DagsHub, as the course default. The price CSVs live on a public DagsHub repository (https://dagshub.com/smiggus/2.6-ML-Ops); Git keeps the `.dvc` pointers, `dvc.yaml` and `dvc.lock`. CI runs `dvc pull` and `dvc repro` and fails if `dvc.lock` changes |
 | Experiment tracking and model registry | Weights & Biases | Weights & Biases, as the course default (project `etf-rebalancing`, alias `prod`) |
 | CI | GitHub Actions | GitHub Actions, with a merge queue on `dev` |
 
@@ -453,22 +522,46 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.1.0 (to come) | to come | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, self-hosted GHCR deploy | v1.0.2, if the live checks fail after the switch; the image must exist in GHCR |
-| v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: nothing was served to users. Delete it after the dry run |
+| v1.2.0 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.1.1 | 2026-12-02 | Fix: a missing `prod` alias builds the rule-only image instead of failing the release; a misspelt model name still fails it | Its deploy failed after the build, at the step-summary line (an apostrophe inside `${MODEL_VERSION:-...}`, a bash quoting error), so no v1.1.1 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed for v1.2.0 |
+| v1.1.0 | 2026-12-01 | Stage 3: benchmarks, grid search, monitoring and drift alert, calculated targets, retrain workflow, release guard, self-hosted GHCR deploy; the finding that timing is the wrong lever, so the service serves today's rule. Its deploy failed at the model fetch, so no v1.1.0 image exists: superseded by v1.1.1 | Not a rollback target: no image. `:release` still points at the v1.1.0-rc1 image, which keeps serving |
+| v1.1.0-rc1 (pre-release) | 2026-11-19 | Dry run from `dev` of the GHCR deploy, not a release | None: the first image. It is the only image that serves today's rule, so it is v1.2.0's rollback target: keep its tag |
 | v1.0.2 | 2026-11-11 | Typed functions, config column names, fixes for contract probes | v1.0.1, if the typed or config-driven modules misbehave |
 | v1.0.1 | 2026-11-11 | Hardened module contracts, removed tracked data placeholders | v1.0.0, if a hardened contract rejects valid input |
 | v1.0.0 | 2026-11-11 | First release: the offline pipeline (load, validate, clean, features, model, evaluation, portfolio and costs), no API yet | None: the first release |
 
-The v1.0.x tags came before the GHCR deploy, so no image exists for them: rolling back to one means publishing a new release from that tag's commit. Only tags released through `deploy.yml` (from `v1.1.0` on) can be rolled back to in one step.
+The v1.0.x tags came before the GHCR deploy, so no image exists for them: rolling back to one means publishing a new release from that tag's commit. Only tags whose `deploy.yml` run pushed an image can be rolled back to in one step: `v1.1.0-rc1`, then `v1.1.1` on (the `v1.1.0` deploy failed before pushing one).
 
 ## Changelog
 All notable changes, one entry per tag, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ### [Unreleased]
-- Final-rubric work: the API forbids extra fields, the release guard, this README's release sections.
+- Nothing yet.
 
-### [1.1.0] - to come
-Stage 3, to be listed when it is cut. So far on `dev`: benchmarks, grid search and walk-forward selection, review frequency from config, monitoring with a drift alert, calculated allocation targets, retrain workflow, CI house rules, smoke test and the GHCR deploy.
+### [1.2.0] - to come
+Pilot A, and the data under version control.
+#### Added
+- The pilot (decision D22): each week the model chooses between the approved mix and a committee-approved defensive mix. Validation 2020 to 2021: `max_drawdown_reduction` 0.48, so the gate is met and the model is saved and registered. The one-time test audit on 2022 to 2025 scores 0.18 (below 0.20) and the guards fail, so the release decision is "do not release" for general use. That decision is advisory: this is a pilot on one mandate, with a portfolio manager approving every switch.
+- The model that carries the W&B alias `prod` is fetched at release time and baked into the image; `/health` reports its version (`MODEL_VERSION`).
+- DVC with DagsHub: the price snapshot is versioned (`.dvc` pointers in Git, files on DagsHub), `dvc.yaml` describes the pipeline and `dvc.lock` records the exact code, config and data of the last run. CI runs `dvc pull` and `dvc repro` and fails if `dvc.lock` is stale. The retrain workflow pulls the snapshot with `dvc pull`.
+#### Changed
+- `target_fit` is now `target_explanation` in the allocation module.
+#### Fixed
+- The release step summary no longer breaks the deploy: v1.1.1's build finished, then the summary line failed on an apostrophe inside `${MODEL_VERSION:-...}`. A new test runs `bash -n` on every shell step of every workflow, so a quoting error now fails CI instead of a release.
+
+### [1.1.1] - 2026-12-02
+#### Fixed
+- A missing `prod` alias now builds the rule-only image and the service serves today's rule, instead of failing the release. wandb reports that case as a `CommError`, and v1.1.0 only handled a `ValueError`.
+- A misspelt entity or model name still fails the release: on that message the fetch asks W&B whether the model collection exists, and only an existing collection means "no prod model".
+
+### [1.1.0] - 2026-12-01
+Stage 3, and the finding: timing is the wrong lever. The gate rejected the Stage 2 timing model (-0.047), so the service serves today's rule. The v1.1.0 deploy failed at the model fetch (the bug fixed in v1.1.1), so no v1.1.0 image was published and the live service stayed on the v1.1.0-rc1 image.
+#### Added
+- Benchmarks, grid search and walk-forward selection, review frequency from config, monitoring with a drift alert, calculated allocation targets.
+- The retrain workflow, CI house rules, the smoke test, and the GHCR deploy with rollback by manual run from an earlier tag.
+- The release guard: a full release must be on `main`.
+#### Changed
+- The API refuses unknown fields in a request.
 
 ### [1.1.0-rc1] - 2026-11-19
 A dry run from `dev`, not a release.

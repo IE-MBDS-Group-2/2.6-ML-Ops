@@ -1,0 +1,5 @@
+outs:
+- md5: ad88d7774237021727f8447d6539a47c
+  size: 967783
+  hash: md5
+  path: prices.csv

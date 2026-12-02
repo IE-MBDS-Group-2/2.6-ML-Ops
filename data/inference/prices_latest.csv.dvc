@@ -1,0 +1,5 @@
+outs:
+- md5: 86e816fe68b9e8d341a567fe28d67f7f
+  size: 61802
+  hash: md5
+  path: prices_latest.csv

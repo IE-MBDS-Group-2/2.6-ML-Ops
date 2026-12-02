@@ -88,3 +88,16 @@ def test_unit_up_to_date_cuts_a_table_and_every_table_of_a_tuple():
     first, second = split.up_to_date((table, table * 2), "2018-03-02")
     assert first.index.max() == second.index.max() == pd.Timestamp("2018-03-02")
     assert second["x"].iloc[0] == 0 and second["x"].iloc[1] == 2
+
+
+def test_unit_purge_label_overlap_drops_the_last_horizon_rows():
+    rows = pd.DataFrame({"x": range(10)}, index=pd.date_range("2019-01-04", periods=10, freq="W-FRI"))
+    kept = split.purge_label_overlap(rows, 3)
+    assert list(kept["x"]) == list(range(7))
+
+
+@pytest.mark.parametrize("horizon, message", [(0, "at least 1"), (10, "No training rows")])
+def test_unit_purge_label_overlap_raises(horizon, message):
+    rows = pd.DataFrame({"x": range(10)}, index=pd.date_range("2019-01-04", periods=10, freq="W-FRI"))
+    with pytest.raises(ValueError, match=message):
+        split.purge_label_overlap(rows, horizon)

@@ -17,7 +17,7 @@ features.py signature: `get_feature_preprocessor(numeric_columns)`; `compute_mar
 Agreed extra parameters: `validate_dataframe(..., tickers=None, max_abs_daily_return=None, price_columns=None)`; `clean_dataframe(..., date_column=None, sort_by=None)`; `clean_data.to_wide(df, value_column, tickers, date_column, ticker_column)`. Column names are never written in the code: `main.py` passes them from `data.columns` in `config.yaml`; `infer.apply_fallback(preds, rule_actions, missing_input, min_probability)` (the value comes from `fallback.min_probability`)
 utils.py helpers: load_csv, save_csv, save_model, load_model, save_json
 Environment: pandas, numpy, scikit-learn, joblib, pyyaml, python-dotenv, scipy, wandb, fastapi, uvicorn, pydantic, httpx, conda-lock, yfinance (fetch script only), pytest, pytest-cov, flake8, pylint, radon, black, isort, detect-secrets
-Data snapshot: `data/raw/prices.csv` (made by `scripts/fetch_prices.py`), shared directly with the team (WhatsApp) by Ricardo A., not committed to Git (decision D4; Yahoo's API is for personal use only; how the professor receives it is to be confirmed with the professor). SHA-256: 3cce101c20eb1bcd5f453176affaa3c7f4a3f470a89973de47617134d6705526 (4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded 11 Nov 2026). Inference file `data/inference/prices_latest.csv` (300 trading days, 2024-10-21 to 2025-12-31): SHA-256 b5adf3d40afbf760afcb1527c07821064099a7587573b67a8d5ee3f02515e0f3
+Data snapshot: `data/raw/prices.csv` (made by `scripts/fetch_prices.py`), versioned with DVC and stored on the public DagsHub repository https://dagshub.com/smiggus/2.6-ML-Ops (`dvc pull`), snapshot owner Ricardo A.; Git keeps only the `.dvc` pointers, never the CSVs (decision D4; Yahoo's API is for personal use only). SHA-256: 3cce101c20eb1bcd5f453176affaa3c7f4a3f470a89973de47617134d6705526 (4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded 11 Nov 2026). Inference file `data/inference/prices_latest.csv` (300 trading days, 2024-10-21 to 2025-12-31): SHA-256 b5adf3d40afbf760afcb1527c07821064099a7587573b67a8d5ee3f02515e0f3
 Decisions:
 - Stage 2 model is a classifier of the best next-week action; the RL agent is Stage 3 (D0)
 - Gate on `max_drawdown_reduction` on validation; guards reported, not gated (D2)
@@ -75,6 +75,13 @@ Decisions:
 - Everyone builds their own issues against the acceptance tests in their walkthrough; every PR is reviewed (D21)
 - Tracking-error guard X = 0.012 (`guards.max_tracking_error`): 2 x today's rule on validation 2020-21 (0.0059),
   like the 2 x cost guard; never rebalancing (0.0127) fails it. Agreed with Miguel (#64)
+- Pilot (D22, 26 Nov 2026, after the professor's feedback on the business story): timing alone cannot reach the gate
+  (perfect hindsight 0.0044), so the model now chooses each week between rebalancing to the approved mix (1.0) and
+  moving to a committee-approved, cash-led defensive mix (2.0: SPY 20, EFA 10, IEF 30, GLD 10, BIL 30), on one
+  mandate, with a manager approving every switch. Label: best action over 13 weeks, `penalty_lambda` 20; inputs:
+  five risk readings (`features.model_inputs`). Chosen on the train years by walk-forward. Gate, metric, threshold
+  and split unchanged. Validation 0.48 (gate met), test audit 0.18; guards fail and are reported. README section 1,
+  "Stage 3 finding and the pilot"
 
 Secrets and switches (`.env`, never in Git): `WANDB_API_KEY`, `WANDB_ENTITY`, `WANDB_MODE`, `MODEL_SOURCE`,
 `WANDB_MODEL_ALIAS`, `APP_VERSION`.

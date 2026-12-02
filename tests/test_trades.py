@@ -122,3 +122,11 @@ def test_integration_matches_apply_action():
         proposed = trades.proposed_portfolio(weights, target, action, 1.0).set_index("ticker")["weight"]
         expected = portfolio.apply_action(weights, target, action)
         assert np.allclose(proposed.to_numpy(), expected.to_numpy())
+
+
+def test_unit_proposed_portfolio_moves_to_the_defensive_mix_on_action_two():
+    defensive = pd.Series([0.20, 0.10, 0.30, 0.10, 0.30], index=TICKERS)
+    proposed = trades.proposed_portfolio(two_assets(0.65, 0.35), two_assets(0.60, 0.40), 2.0, 1000.0, defensive)
+    by_ticker = proposed.set_index("ticker")
+    assert np.allclose(by_ticker["weight"], defensive)
+    assert by_ticker.loc["BIL", "value"] == pytest.approx(300.0)
