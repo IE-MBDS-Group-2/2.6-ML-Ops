@@ -11,7 +11,7 @@ GitHub only lets you run a workflow by hand once its file is on `main`. The firs
 
 ## What a run does
 1. Checks out the code (no stored credentials) and builds the environment from `conda-lock.yml`. The runner wipes its home after every job, so this is built fresh each time.
-2. Copies the price snapshot from the runner (`ETF_PRICES_CSV`) to `data/raw/prices.csv` and checks its SHA-256 against the value in the README model card. A different file stops the run with a clear message.
+2. Runs `dvc pull` to download the price snapshot from the public DagsHub remote (no token needed to read) and checks the SHA-256 of `data/raw/prices.csv` against the value in the README model card. A different file stops the run with a clear message.
 3. Runs `python -m src.main` with W&B online (project `etf-rebalancing`, entity `ie-mbds-group-2`).
 4. Writes the gate result and the W&B run link to the job summary, also when the run failed.
 
@@ -29,5 +29,5 @@ Reading the run and promoting the model is a human decision. In W&B, open the mo
 - **No pull request triggers.** The workflow starts only from `workflow_dispatch` and `schedule`; there is no `pull_request`, `pull_request_target` or `push`, so no one can run code on the runner from a pull request or a fork.
 - **Read-only token** (`permissions: contents: read`) and checkout with `persist-credentials: false`.
 - **The W&B key** exists only as the `WANDB_API_KEY` secret of the `retrain` environment. The workflow never prints the environment and never turns on shell tracing.
-- **The snapshot is never committed.** It stays on the runner, is copied into `data/raw/` for the run (ignored by Git) and is wiped with the runner's home.
+- **The snapshot is never committed.** It is pulled from DagsHub into `data/raw/` for the run (ignored by Git) and is wiped with the runner's home.
 - One retrain at a time (`concurrency: retrain`), 120 minutes at most.

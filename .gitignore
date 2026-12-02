@@ -27,12 +27,11 @@ htmlcov/
 .vscode/*
 !.vscode/settings.json
 
-# Data: never in Git by default (it may hold personal or confidential information)
-data/**
-!data/
-!data/raw/
-!data/processed/
-!data/inference/
+# Data: never in Git (Yahoo's API is for personal use; the CSVs live on DagsHub through DVC).
+# Only the small .dvc pointer files are tracked: git clone, then dvc pull.
+# A plain *.csv rule (not data/**): DVC reads .gitignore when it looks for .dvc files, and a blanket data/**
+# with re-includes made a bare "dvc pull" find nothing.
+data/**/*.csv
 
 # Generated outputs (recreated by: python -m src.main)
 models/**

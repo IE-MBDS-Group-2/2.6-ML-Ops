@@ -65,17 +65,64 @@ jobs:
           conda-lock lock --check-input-hash -f environment.yml -p linux-64
           git diff --exit-code conda-lock.yml
 
-      # A fresh checkout has no data/ (never committed): synthetic prices from config.yaml, logged as SYNTHETIC.
-      # Run as a module: `python scripts/make_sample_prices.py` cannot import src (see #99).
-      - name: sample prices
-        run: python -m scripts.make_sample_prices
+      # The price snapshot lives on DagsHub (public: reading needs no token), tracked by the .dvc pointers in Git.
+      # The credentials are optional here: the token is not available to pull requests from forks, and a reused
+      # workflow call may not pass it. They go into .dvc/config.local (never tracked) and are never printed.
+      - name: dvc pull (the official price snapshot from DagsHub)
+        env:
+          DAGSHUB_USER: ${{ vars.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          if [ -n "${DAGSHUB_TOKEN:-}" ] && [ -n "${DAGSHUB_USER:-}" ]; then
+            dvc remote modify dagshub --local auth basic
+            dvc remote modify dagshub --local user "$DAGSHUB_USER"
+            dvc remote modify dagshub --local password "$DAGSHUB_TOKEN"
+          else
+            echo "No DagsHub credentials: pulling anonymously from the public repository"
+          fi
+          dvc pull
 
-      # The whole pipeline end to end on the sample data, offline: no W&B, no secrets.
-      - name: python -m src.main on the sample data
+      # The whole pipeline end to end on the real snapshot, offline: no W&B, no secrets. dvc repro reruns
+      # python -m src.main (the outputs are missing on a fresh checkout) and rewrites dvc.lock.
+      - name: dvc repro (python -m src.main on the real data)
         env:
           WANDB_MODE: disabled
           MODEL_SOURCE: local
-        run: python -m src.main
+        run: dvc repro
+
+      # The committed dvc.lock must describe the code, config and data of this commit: every dependency (src,
+      # config.yaml, both CSVs) must have the same hash in the lock after the run as in the committed file. A stale
+      # lock fails here. The output hashes (model, predictions, metrics) are not compared: they move in the last
+      # digits between runner CPUs even with the same inputs, so comparing them would fail at random.
+      - name: dvc.lock matches code, config and data (dependencies)
+        run: |
+          python - <<'PY'
+          import subprocess, sys
+          import yaml
+          committed = yaml.safe_load(subprocess.check_output(["git", "show", "HEAD:dvc.lock"], text=True))
+          rerun = yaml.safe_load(open("dvc.lock", encoding="utf-8"))
+          stale = []
+          for stage, spec in committed["stages"].items():
+              old = {dep["path"]: dep["md5"] for dep in spec["deps"]}
+              new = {dep["path"]: dep["md5"] for dep in rerun["stages"][stage]["deps"]}
+              stale += [f"{stage}: {path}" for path in sorted(old.keys() | new.keys()) if old.get(path) != new.get(path)]
+          for item in stale:
+              print(f"::error::dvc.lock is stale for {item}. Run dvc repro on Linux (or take the dvc.lock from this run's artifact) and commit it.")
+          print("dvc.lock dependencies match" if not stale else f"{len(stale)} stale dependencies")
+          sys.exit(1 if stale else 0)
+          PY
+
+      # Kept for 30 days, pass or fail: the lock file and the pipeline log of this exact run.
+      - name: Keep dvc.lock and the pipeline log as an artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pipeline-evidence-${{ github.sha }}
+          path: |
+            dvc.lock
+            logs/pipeline.log
+          retention-days: 30
+          if-no-files-found: warn
 
       - name: pytest with branch coverage
         run: pytest --cov=src --cov-branch --cov-report=term-missing --cov-fail-under=90

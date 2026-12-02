@@ -1,0 +1,27 @@
+# dvc.yaml: the whole pipeline as one DVC stage
+# Git keeps this file and dvc.lock; dvc.lock records the md5 of every input and output,
+# so every commit names the exact data, settings and code its model came from.
+#   dvc repro    rerun the pipeline only if a dependency changed, then update dvc.lock
+#   dvc status   show which dependency changed since dvc.lock was written
+#   dvc dag      draw the stages
+# The raw and inference CSVs live on DagsHub (.dvc pointers in Git): run dvc pull before dvc repro.
+stages:
+  pipeline:
+    cmd: python -m src.main
+    deps:
+      - src
+      - config.yaml
+      - data/raw/prices.csv
+      - data/inference/prices_latest.csv
+    outs:
+      # cache: false: Git ignores these files and DVC only records their hashes.
+      # The pipeline always writes all four when the quality gate is met (it is, on the official snapshot);
+      # if the gate failed, no model would be saved and dvc repro would stop with a missing output.
+      - data/processed/clean.csv:
+          cache: false
+      - models/model.joblib:
+          cache: false
+      - reports/predictions.csv:
+          cache: false
+      - reports/metrics.json:
+          cache: false

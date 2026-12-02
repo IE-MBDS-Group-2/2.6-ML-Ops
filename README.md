@@ -232,13 +232,13 @@ The model only decides *when* to de-risk to a mix the committee approved. It doe
 | Item | Value |
 | --- | --- |
 | Source | Yahoo Finance daily prices (close and volume) for SPY, EFA, IEF, GLD and BIL, through `yfinance`. The yfinance documentation says the Yahoo Finance API is for personal use only, so a real firm would need a licensed source |
-| Snapshot | 4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded on 11 Nov 2026. Shared directly with the team, never committed to Git |
+| Snapshot | 4,679 trading days per ticker, 2007-05-30 to 2025-12-31, downloaded on 11 Nov 2026. Versioned with DVC and stored on DagsHub (public: https://dagshub.com/smiggus/2.6-ML-Ops); Git keeps only the small `.dvc` pointer files, never the CSVs |
 | Raw file checksum | `data/raw/prices.csv`: SHA-256 `3cce101c20eb1bcd5f453176affaa3c7f4a3f470a89973de47617134d6705526` |
 | Inference file checksum | `data/inference/prices_latest.csv`, the last 300 trading days of the same snapshot (2024-10-21 to 2025-12-31): SHA-256 `b5adf3d40afbf760afcb1527c07821064099a7587573b67a8d5ee3f02515e0f3` |
 | Split | By date. Train 2007-09-07 to 2019-12-31 (includes the 2008 crash), validation 2020 to 2021, test 2022 to 2025 (sealed: read once, at the release decision) |
 | Checks on every run | All five tickers present, the same dates for every ticker, close above 0, no missing values, no daily move above 25%. Any failure stops the run |
 
-A new download gives slightly different prices and so a different checksum. Use the shared file and do not re-run `scripts/fetch_prices.py` unless you mean to make a new snapshot.
+A new download gives slightly different prices and so a different checksum. Use the versioned file (`dvc pull`) and do not re-run `scripts/fetch_prices.py` unless you mean to make a new snapshot.
 
 ### Model and features
 - **Default model** (`model.type: classifier`): a multinomial logistic regression with balanced class weights and a fixed seed (42). It is fast, repeatable and easy to explain to a portfolio manager. Balanced weights stop it defaulting to the most common action.
@@ -350,11 +350,16 @@ conda activate mlops-group2
 This works on macOS, Windows and Linux. CI, Docker and the live service use the exact versions in `conda-lock.yml`. That file is made for Linux only (`linux-64`), so on a Mac or a Windows PC use the command above, or run the Docker image below. On Linux: `conda-lock install -n mlops-group2 conda-lock.yml`.
 
 ## Get the data
-The pipeline never downloads data. Use the `prices.csv` that Ricardo shares with the team. It is not in Git, because Yahoo's API is for personal use only.
+The pipeline never downloads data. The price snapshot is versioned with DVC and stored on DagsHub, a public repository (https://dagshub.com/smiggus/2.6-ML-Ops), so reading it needs no account or token. The CSVs are not in Git, because Yahoo's API is for personal use only; Git keeps the `.dvc` pointer files and `dvc.lock`.
 
-1. Create the folders (Git does not keep empty folders): `mkdir -p data/raw data/inference` (Windows: `mkdir data\raw data\inference`). Put the file at `data/raw/prices.csv`.
-2. Check its SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`.
-3. The run also reads `data/inference/prices_latest.csv`, the last 300 trading days of the same snapshot. Ask Ricardo for it too, and check its SHA-256 in the same table.
+```bash
+dvc pull      # downloads data/raw/prices.csv and data/inference/prices_latest.csv
+dvc repro     # runs the pipeline (python -m src.main) only if code, config or data changed, and updates dvc.lock
+dvc status    # "Data and pipeline are up to date" when dvc.lock matches code, config and data
+```
+
+1. After `dvc pull`, check each file's SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`. Expected: `3cce101c...` for the raw file and `b5adf3d4...` for `data/inference/prices_latest.csv` (the last 300 trading days of the same snapshot).
+2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores. Never put the token in a tracked file.
 
 Run `python scripts/fetch_prices.py` only to make a new snapshot. Downloads differ over time, so a new file has a different checksum and gives different results.
 
@@ -508,7 +513,7 @@ The course defaults, and where this project differs.
 | Area | Course default | This project |
 | --- | --- | --- |
 | Hosting | Render | Self-hosted. The release workflow pushes the image to GHCR (`ghcr.io/ie-mbds-group-2/etf-rebalancing-api`) and the host pulls `:release`, tests a canary, then switches. Runbook: `docs/DEPLOY.md` |
-| Data versioning | DVC with DagsHub | Not set up: the price snapshot is shared directly and checked by its SHA-256 (model card, "Data"). Whether to adopt DVC and DagsHub is an open decision |
+| Data versioning | DVC with DagsHub | DVC with DagsHub, as the course default. The price CSVs live on a public DagsHub repository (https://dagshub.com/smiggus/2.6-ML-Ops); Git keeps the `.dvc` pointers, `dvc.yaml` and `dvc.lock`. CI runs `dvc pull` and `dvc repro` and fails if `dvc.lock` changes |
 | Experiment tracking and model registry | Weights & Biases | Weights & Biases, as the course default (project `etf-rebalancing`, alias `prod`) |
 | CI | GitHub Actions | GitHub Actions, with a merge queue on `dev` |
 
