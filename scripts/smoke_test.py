@@ -32,7 +32,7 @@ logger = logging.getLogger("smoke_test")
 DEFAULT_REQUEST = Path(__file__).with_name("sample_request.json")
 D9_FIELDS = ("as_of", "prediction", "probability", "recommendation", "fallback", "rule_action", "model_version",
              "reason", "proposed_portfolio", "trades")
-ACTIONS = (0.0, 0.5, 1.0)
+ACTIONS = (0.0, 0.5, 1.0, 2.0)   # share of the way back to target (0 to 1), or 2.0: move to the defensive mix (D22)
 HTTP_OK = 200
 MAX_CALL_SECONDS = 60      # one HTTP call never waits longer than this, whatever the overall timeout
 SHORT_SHA = 7              # the shortest commit SHA accepted as a match
