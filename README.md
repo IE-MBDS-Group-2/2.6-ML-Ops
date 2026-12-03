@@ -586,7 +586,7 @@ All notable changes, one entry per tag, in the [Keep a Changelog](https://keepac
 - Nothing yet.
 
 ### [1.2.4] - to come
-Tracing and lineage; same model (`rebalance-model:v0`, alias `prod`) and same data, so `dvc.lock` is unchanged.
+Tracing and lineage; same model (`rebalance-model:v0`, alias `prod`) and same data. `dvc.lock` changes only in the `src` code hash.
 #### Added
 - API: an `x-correlation-id` header on every response (the caller's own, or a new one), logged with status and latency on the server and stored in each W&B monitoring row.
 - W&B: a `lineage` section (`git_commit`, `raw_data_path`, `raw_data_md5`) in every run's config.
