@@ -17,8 +17,8 @@ stages:
       size: 967783
     - path: src
       hash: md5
-      md5: 469e896fcdcd6b27309753e729c2dd48.dir
-      size: 321224
+      md5: c2ca4aff6f46ccc63eeb4aed57bf9654.dir
+      size: 326130
       nfiles: 25
     outs:
     - path: data/processed/clean.csv

@@ -350,7 +350,8 @@ At the firm: the quant analyst runs and monitors it, portfolio managers decide, 
 | Item | Value |
 | --- | --- |
 | Served now | `GET /health` reports it: `version` (the release tag baked into the image, such as `v1.0.2`), `commit` (the exact commit), and `model_version` (`local:model.joblib`, the concrete W&B version baked in at release, such as `rebalance-model:v0`, or `rule` when no approved model is loaded) |
-| Prod model version | `rebalance-model:v0`: the D22 pilot model, alias `prod`, registered from W&B run `613scx7q` (validation 0.48, test audit 0.18), shipped from release v1.2.1 |
+| Prod model version | `rebalance-model:v0`: the D22 pilot model, alias `prod`, registered from W&B run `613scx7q` (validation 0.48, test audit 0.18), live since release v1.2.3 (2 Dec 2026) |
+| Live latency | `POST /predict` with `scripts/sample_request.json` through the public URL: median 0.73 s over 20 calls (0.61 to 1.14 s), measured 2 Dec 2026 on v1.2.3 |
 | How it changes | Publishing a release builds the image and moves `:release`; the host pulls it. A rollback moves `:release` back to an earlier tag's image. Both are in "Releases and rollback" below |
 
 ## Install
@@ -370,7 +371,7 @@ dvc status    # "Data and pipeline are up to date" when dvc.lock matches code, c
 ```
 
 1. After `dvc pull`, check each file's SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`. Expected: `3cce101c...` for the raw file and `b5adf3d4...` for `data/inference/prices_latest.csv` (the last 300 trading days of the same snapshot).
-2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores. Never put the token in a tracked file.
+2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores; copy `.dvc/config.local.example` and fill in your own values. Never put the token in a tracked file.
 
 Run `python scripts/fetch_prices.py` only to make a new snapshot. Downloads differ over time, so a new file has a different checksum and gives different results.
 
@@ -510,8 +511,10 @@ Branch rules: `dev` and `main` require a reviewed pull request and the `lint-and
 ## Monitoring
 The live service sends its answers to Weights & Biases so the team can see when the model stops helping.
 
-- **What is logged:** for each `/predict` answer, `as_of`, `recommendation`, `probability`, `fallback`, `model_version` and the latency in ms. The API keeps the last `api.monitoring_batch_size` answers (20) in memory and logs them as one table (`serve/predictions`) under a W&B run with job type `serve`. The last partial batch is sent when the service shuts down.
-- **What is not logged:** the request itself. Positions, prices and `portfolio_id` never leave the service, and the log has one line per request (as_of, recommendation, fallback, latency). No personal data is involved: the inputs are ETF prices and portfolio weights.
+- **What is logged:** for each `/predict` answer, `as_of`, `recommendation`, `probability`, `fallback`, `model_version`, the latency in ms and the `correlation_id`. The API keeps the last `api.monitoring_batch_size` answers (20) in memory and logs them as one table (`serve/predictions`) under a W&B run with job type `serve`. The last partial batch is sent when the service shuts down.
+- **What is not logged:** the request itself. Positions, prices and `portfolio_id` never leave the service, and the log has one line per request (as_of, recommendation, fallback, latency, correlation ID) plus one access line (method, path, status, `latency_s`, correlation ID). No personal data is involved: the inputs are ETF prices and portfolio weights.
+- **Tracing one request:** every response carries an `x-correlation-id` header. Send your own (1 to 64 letters, digits, dots, dashes or underscores) or the API makes one. The same ID is in the server log lines and in the `correlation_id` column of the W&B `serve/predictions` table, so one answer can be followed across all three. Try it: send 20 requests from `/docs`, copy the header from the last response, then find it in the newest `serve` run's table in W&B and in the container log on the host (`docker logs`, search the ID).
+- **Lineage:** every W&B run (train, serve, monitor) has a `lineage` section in its config: `git_commit`, `raw_data_path` and `raw_data_md5`. The md5 is the same fingerprint DVC writes in `data/raw/prices.csv.dvc`, so W&B alone answers "which code and which data made this model": open the model artifact, then its run, then Overview > Config, and compare the md5 with the `.dvc` file at that commit on GitHub. Inside the serving image there is no git checkout, so `git_commit` is the release commit baked in (`APP_COMMIT`) and `raw_data_md5` is empty (the image carries no training data).
 - **Never breaks serving:** with `WANDB_MODE=disabled` or `tracking.enabled: false` nothing is kept or sent. If W&B cannot be reached, at start-up or later, the error is logged and the request still gets its answer.
 - **Weekly monitoring run:** `python -m scripts.monitor_report`, once a week after Friday's close. It writes `reports/monitoring.json` and, with tracking on, logs a W&B run of job type `monitor` with two charts, each with its retrain limit drawn in: the fallback rate per week (from the `serve/predictions` tables) and the input drift per week. W&B view: [etf-rebalancing project](https://wandb.ai/ie-mbds-group-2/etf-rebalancing), runs of job type `monitor`. With W&B off, pass `--answers <csv>` (columns `as_of`, `fallback`) to measure the fallback rate from a file.
 - Monitoring view in Weights & Biases: https://wandb.ai/ie-mbds-group-2/etf-rebalancing/runs/f80resps (weekly drift PSI and fallback rate, with the retrain limits drawn in).
@@ -519,15 +522,17 @@ The live service sends its answers to Weights & Biases so the team can see when 
 - **Retrain triggers:** the full list is in one place, "What triggers a retrain" in the model card. This monitoring measures two of them: the fallback rate (above 50% for 4 weeks in a row) and the input drift (largest daily-return PSI above 0.2 in the latest week). The live drawdown reduction against today's rule (below 0 over a quarter) needs realised portfolio values, which the API does not log; it is checked in the monthly review.
 
 ## Future work
-Five ideas, in the order I would take them. Each says what it is, why it is not done now and the first step.
+Six ideas, in the order we would take them. Each says what it is, why it is not done now and the first step.
 
 **Any universe, or a whole book.** *What:* accept any tickers, or a whole book of holdings, not only the five ETFs. *Why not now:* the model's inputs are per ticker (`w_SPY`, `drift_SPY`, `ret_4w_SPY` and so on), so its input has a fixed length and fixed column names. A model trained on these five cannot take a sixth ETF or a different one, and `data.tickers`, the target weights and the label would all change with the list. The asset-agnostic design removes this: describe each holding by features that do not carry its name (its own weight, drift, 4-week and 12-week return and volatility), add a few portfolio-level features (largest drift, drawdown, weeks since the last rebalance), and train one shared model on many assets. *First step:* write the feature table for this design on the same five ETFs, train it, and check that it reproduces the current gate result before any new ticker is added.
 
-**Continuous training.** *What:* retrain on new data on a schedule and replace the served model only when the new one passes the gate. *Why not now:* there is one frozen snapshot, Yahoo's data is for personal use only so a firm needs a licensed feed, and no model has passed the gate yet, so there is nothing to replace. *First step:* with a licensed feed in place, add a scheduled workflow that fetches and validates new prices, trains, runs the gate and registers the model in Weights & Biases. The `prod` alias must stay on the previous version when the gate fails.
+**Continuous training.** *What:* retrain on new data on a schedule and replace the served model only when the new one passes the gate. *Why not now:* there is one frozen snapshot, Yahoo's data is for personal use only so a firm needs a licensed feed, and the one model that passed the gate (the Pilot A model, `rebalance-model:v0`) is a pilot for one mandate whose test audit and guards are still weak, so retraining it on a timer would only automate a model the team has not yet trusted beyond the pilot. *First step:* with a licensed feed in place, add a scheduled workflow that fetches and validates new prices, trains, runs the gate and registers the model in Weights & Biases. The `prod` alias must stay on the previous version when the gate fails.
 
 **Rolling target weights.** *What:* when the target weights are calculated (minimum variance, maximum Sharpe, mean-variance, risk parity), refit them on a moving window at each review instead of once. *Why not now:* today they are fitted once on the train years only, which keeps the test years sealed. A rolling fit must use only data known at each review date or it leaks the future, and because the labels depend on the target, every change of target means a retrain. *First step:* refit on the trailing years inside the walk-forward check, and report how much the targets move from one review to the next.
 
 **A stronger agent.** *What:* a richer reinforcement learning agent, for example more than three actions or a better reward. *Why not now:* there are only about 950 weekly decisions, the half step is never the best action (0% of the train weeks, gap 14), and even perfect foresight with these three actions reduces drawdown by only 0.0044 (gap 7), so a bigger model on the same actions has little to gain. *First step:* change the action set first, for example rebalancing back to the edge of the tolerance band instead of halfway, and rerun the feasibility check before training anything larger.
+
+**The image smoke test on every pull request.** *What:* build the Docker image and run `scripts/smoke_test.py` against it on every pull request, not only at release. *Why not now:* the release workflow already runs this test on the runner before anything is pushed to GHCR, and again against the live host, so a broken image never ships; on every pull request it would add several minutes to each CI run. *First step:* add a CI job that reuses the release workflow's build and smoke-test steps, with no push.
 
 **Named portfolios.** *What:* several model portfolios, such as conservative, balanced and growth, each with its own targets, thresholds and gate. *Why not now:* each one needs its own target weights, labels, model and gate result, and the `prod` alias holds one model. The API request already has an optional `portfolio_id`, but nothing uses it to choose a model yet. *First step:* make a second configuration (target weights and gate) for one more portfolio, run the pipeline for it, and give its model its own alias.
 
@@ -549,7 +554,8 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.2.3 (to come) | to come | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
+| v1.2.4 (to come) | to come | Correlation ID on every response (header, server log, W&B row); lineage (git commit, raw data md5) in every W&B run config; rollback log, live latency, business video link | v1.2.3, if the docs release misbehaves (same code and model) |
+| v1.2.3 | 2026-12-02 | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
 | v1.2.2 | 2026-12-02 | v1.2.1's code, released after `prod` moved to `rebalance-model:v0` | Its deploy stopped at the pre-push smoke test: the pilot model answered 2.0 (defensive), which the check did not yet allow. Nothing was pushed; live stayed on v1.2.1. Fixed in v1.2.3 |
 | v1.2.1 | 2026-12-02 | Pilot A code, DVC, release fixes, 422 contract, pre-push smoke test | Live, serving today's rule: no version had the `prod` alias at release time. Rollback target: v1.1.0-rc1 |
 | v1.2.0 | 2026-12-02 | Pilot A and DVC (as v1.2.1) | Its deploy failed at `dvc pull` in the release's CI: the called workflow got no DagsHub token and anonymous reads are refused, so no v1.2.0 image was pushed and the live service stayed on the v1.1.0-rc1 image. Fixed in v1.2.1 |
@@ -562,13 +568,32 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 The v1.0.x tags came before the GHCR deploy, so no image exists for them: rolling back to one means publishing a new release from that tag's commit. Only tags whose `deploy.yml` run pushed an image can be rolled back to in one step: `v1.1.0-rc1`, then `v1.1.1` on (the `v1.1.0` deploy failed before pushing one).
 
+
+### Rollback log
+Every rollback is a manual run of the `deploy` workflow from an earlier tag: it points `:release` at that tag's existing image (code and model together, nothing rebuilt), the host switches, and the smoke test checks the live service.
+
+| Date (UTC) | From | To | Why | Run | Result |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-02 16:54 | v1.2.3 (pilot model `rebalance-model:v0`) | v1.1.0-rc1 (today's rule) | Rollback drill: return to the last rule-only image, as we would if the pilot misbehaved | [46929797244](https://github.com/IE-MBDS-Group-2/2.6-ML-Ops/actions/runs/46929797244) | Green; `/health` showed `v1.1.0-rc1`, `model_version: rule` |
+| 2026-12-02 17:14 | v1.1.0-rc1 | v1.2.3 | Roll forward: the drill is over, the pilot model returns | [46932533809](https://github.com/IE-MBDS-Group-2/2.6-ML-Ops/actions/runs/46932533809) | Green; `/health` back on `v1.2.3`, `rebalance-model:v0` |
+
+The W&B alias `prod` stayed on `rebalance-model:v0` throughout, because the drill ended on the same model.
+
 ## Changelog
 All notable changes, one entry per tag, in the [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) format.
 
 ### [Unreleased]
 - Nothing yet.
 
-### [1.2.3] - to come
+### [1.2.4] - to come
+Tracing and lineage; same model (`rebalance-model:v0`, alias `prod`) and same data. `dvc.lock` changes only in the `src` code hash.
+#### Added
+- API: an `x-correlation-id` header on every response (the caller's own, or a new one), logged with status and latency on the server and stored in each W&B monitoring row.
+- W&B: a `lineage` section (`git_commit`, `raw_data_path`, `raw_data_md5`) in every run's config.
+- `.dvc/config.local.example`, the DagsHub credential template.
+- README: the rollback log (rollback to v1.1.0-rc1 and roll forward to v1.2.3), the live latency in the model card, and the business video link.
+
+### [1.2.3] - 2026-12-02
 The release that puts the pilot model live; same content as v1.2.1, with `prod` on `rebalance-model:v0`.
 #### Fixed
 - The smoke test accepts 2.0 (move to the defensive mix). v1.2.2's image carried the pilot model, which answered 2.0 on the sample request, and the check that runs before the push still allowed only 0.0, 0.5 and 1.0, so the image was not pushed and the live service stayed on v1.2.1.
@@ -628,7 +653,7 @@ A dry run from `dev`, not a release.
 - The first release: the offline pipeline (data checks, features, the classifier and quality gate, portfolio and costs). No API or Docker image yet.
 
 ## Business video
-Link to come: *(placeholder)*
+Watch the 10-minute business video (every team member presents one part): https://drive.google.com/file/d/1SJNNv6DOcIDn039grVv3dj8DjzQ_sauY/view?usp=sharing
 
 ## Repo structure
 ```text
