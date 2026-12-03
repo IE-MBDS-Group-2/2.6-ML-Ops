@@ -1,0 +1,5 @@
+# Copy to .dvc/config.local (ignored by Git) and replace the placeholders with your own values.
+['remote "dagshub"']
+    auth = basic
+    user = YOUR_DAGSHUB_USERNAME
+    password = YOUR_DAGSHUB_TOKEN

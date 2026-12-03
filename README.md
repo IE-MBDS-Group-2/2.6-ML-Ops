@@ -371,7 +371,7 @@ dvc status    # "Data and pipeline are up to date" when dvc.lock matches code, c
 ```
 
 1. After `dvc pull`, check each file's SHA-256 against the Data table in the Model card above. On Windows: `certutil -hashfile data\raw\prices.csv SHA256`. On Mac or Linux: `shasum -a 256 data/raw/prices.csv`. Expected: `3cce101c...` for the raw file and `b5adf3d4...` for `data/inference/prices_latest.csv` (the last 300 trading days of the same snapshot).
-2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores. Never put the token in a tracked file.
+2. Writing to DagsHub (a new snapshot) needs a token: `dvc remote modify dagshub --local auth basic`, then `--local user <name>` and `--local password <token>`. They go in `.dvc/config.local`, which Git ignores; copy `.dvc/config.local.example` and fill in your own values. Never put the token in a tracked file.
 
 Run `python scripts/fetch_prices.py` only to make a new snapshot. Downloads differ over time, so a new file has a different checksum and gives different results.
 
@@ -646,7 +646,7 @@ A dry run from `dev`, not a release.
 - The first release: the offline pipeline (data checks, features, the classifier and quality gate, portfolio and costs). No API or Docker image yet.
 
 ## Business video
-Link to come: *(placeholder)*
+Watch the 10-minute business video (every team member presents one part): https://drive.google.com/file/d/1SJNNv6DOcIDn039grVv3dj8DjzQ_sauY/view?usp=sharing
 
 ## Repo structure
 ```text
