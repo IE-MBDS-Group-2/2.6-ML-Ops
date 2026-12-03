@@ -308,6 +308,34 @@ def test_unit_no_payload_in_the_logs(start_app, caplog):
         assert "market_value" not in line and first_close not in line and "sleeve-a" not in line
 
 
+# ---------- tracing: correlation ID ----------
+
+def test_unit_correlation_id_reuses_a_safe_caller_id_and_replaces_an_unsafe_one():
+    assert api.correlation_id("abc-123_x.y") == "abc-123_x.y"
+    for bad in (None, "", "has space", "line\nbreak", "x" * 65):
+        new_id = api.correlation_id(bad)
+        assert new_id != bad and len(new_id) == 32
+
+
+def test_integration_correlation_id_in_response_log_and_monitoring_row(monitored, caplog):
+    client, sent = monitored
+    with caplog.at_level(logging.INFO, logger="src.api"), client:
+        responses = [client.post("/predict", json=request_body(), headers={api.CORRELATION_HEADER: f"req-{i}"})
+                     for i in range(3)]
+    assert [response.headers[api.CORRELATION_HEADER] for response in responses] == ["req-0", "req-1", "req-2"]
+    assert [row["correlation_id"] for row in sent[0]] == ["req-0", "req-1", "req-2"]
+    lines = [record.getMessage() for record in caplog.records if record.name == "src.api"]
+    assert any("Predict as_of" in line and "correlation_id=req-0" in line for line in lines)
+    assert any("status=200" in line and "correlation_id=req-0" in line for line in lines)
+
+
+def test_integration_correlation_id_is_set_on_a_422_too(start_app):
+    with start_app(None) as client:
+        response = client.post("/predict", json={})
+    assert response.status_code == 422
+    assert len(response.headers[api.CORRELATION_HEADER]) == 32
+
+
 # ---------- start-up: which model is served ----------
 
 def test_unit_load_serving_model_local_file(tmp_path, fitted_model):
@@ -374,7 +402,8 @@ def test_unit_batch_is_sent_when_full_and_cleared(monitored):
         assert len(sent) == 1 and len(sent[0]) == 3
         assert client.app.state.monitor.rows == []
     row = sent[0][0]
-    assert set(row) == {"as_of", "recommendation", "probability", "fallback", "model_version", "latency_ms"}
+    assert set(row) == {"as_of", "recommendation", "probability", "fallback", "model_version", "latency_ms",
+                        "correlation_id"}
     assert row["model_version"] == "rule" and row["fallback"] is True
 
 

@@ -9,6 +9,8 @@ Used by   main.py (training run) and api.py (download_model, the serve run, log_
 
 Why it matters
 - Every training run can be compared and audited afterwards: same settings, same data, same metrics
+- Lineage: every run's config holds lineage.git_commit and lineage.raw_data_md5, so a model traces back to the
+  exact code and data it came from (the md5 matches data/raw/prices.csv.dvc at that commit)
 - Tracking is optional (D13): with WANDB_MODE=disabled or tracking.enabled false, every function does nothing,
   so tests and CI run offline and never need a key
 - Only a model that passed the quality gate is registered (D8); a person promotes it to "prod" in the W&B UI
@@ -16,11 +18,15 @@ Why it matters
 Tests     tests/test_tracking.py
 """
 
+import hashlib
 import logging
+import subprocess
 from pathlib import Path
 
 import pandas as pd
 import wandb
+
+from src import config
 
 logger = logging.getLogger(__name__)
 
@@ -30,6 +36,51 @@ PREDICTION_TABLE = "serve/predictions"   # the W&B table each batch of live answ
 # What a W&B call can raise (its own errors, network and file errors, bad values). api.py catches these, so a
 # tracking failure never reaches a client.
 TRACKING_ERRORS = (wandb.Error, OSError, ValueError, RuntimeError)
+LINEAGE_KEY = "lineage"        # the config section every run gets: git commit and raw data fingerprint
+MD5_CHUNK_BYTES = 1 << 20
+
+
+def git_commit(env: dict[str, str], root: Path = config.PROJECT_ROOT) -> str:
+    """The commit the code runs from.
+
+    Inputs:  env, the values from config.load_env (APP_COMMIT, baked into the release image); root, the checkout.
+    Outputs: the full commit hash from git; inside the image, where there is no .git folder, APP_COMMIT.
+    Why:     lineage: "which code made this model?" must have one answer, on a laptop, in CI and live.
+    """
+    try:
+        return subprocess.run(["git", "rev-parse", "HEAD"], cwd=root, capture_output=True, text=True,
+                              check=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return env.get("APP_COMMIT", "unknown")
+
+
+def file_md5(path: Path) -> str | None:
+    """The md5 of a file, the same fingerprint DVC writes in its .dvc pointer; None when the file is absent.
+
+    Inputs:  path, the file.
+    Outputs: the hex md5, or None.
+    Why:     comparing it with the .dvc file at the run's commit proves which data snapshot trained the model.
+    """
+    if not path.is_file():
+        return None
+    digest = hashlib.md5()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(MD5_CHUNK_BYTES), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def lineage(cfg: dict, env: dict[str, str], root: Path = config.PROJECT_ROOT) -> dict[str, str | None]:
+    """Where a run comes from: the code commit and the raw data file with its md5.
+
+    Inputs:  cfg, the loaded config (paths.raw_data, when present); env, from config.load_env; root, the project.
+    Outputs: {"git_commit", "raw_data_path", "raw_data_md5"}; the md5 is None when the raw file is not there
+             (the serving image carries no training data).
+    Why:     logged with every run, so W&B answers "which code and which data made this model?" on its own.
+    """
+    raw = cfg.get("paths", {}).get("raw_data")
+    return {"git_commit": git_commit(env, root), "raw_data_path": raw,
+            "raw_data_md5": file_md5(Path(root) / raw) if raw else None}
 
 
 def _login(env: dict[str, str]) -> None:
@@ -51,7 +102,8 @@ def start_run(cfg: dict, env: dict[str, str], job_type: str = "train") -> wandb.
     Inputs:  cfg, the loaded config (uses the tracking section and logs the whole config with the run);
              env, the values from config.load_env (WANDB_MODE, WANDB_ENTITY, WANDB_API_KEY);
              job_type, what the run does, for example "train" or "serve".
-    Outputs: the W&B run, or None when WANDB_MODE is "disabled" or tracking.enabled is false.
+    Outputs: the W&B run, or None when WANDB_MODE is "disabled" or tracking.enabled is false. The run's config is
+             the whole config plus a lineage section (git_commit, raw_data_path, raw_data_md5).
     Why:     one place decides whether tracking is on; every other function accepts None and does nothing.
     """
     settings = cfg["tracking"]
@@ -68,7 +120,7 @@ def start_run(cfg: dict, env: dict[str, str], job_type: str = "train") -> wandb.
         group=settings["group"],
         tags=settings["tags"],
         job_type=job_type,
-        config=cfg,
+        config={**cfg, LINEAGE_KEY: lineage(cfg, env)},
         mode=mode,
     )
     logger.info("W&B run started in project %s (mode %s, job type %s)", settings["project"], mode, job_type)
@@ -106,7 +158,7 @@ def log_prediction_batch(run: wandb.Run | None, rows: list[dict]) -> None:
     """Log a batch of live answers from the API to the serve run as one W&B table.
 
     Inputs:  run, the serve run or None; rows, one dictionary per answer (as_of, recommendation, probability,
-             fallback, model_version, latency_ms).
+             fallback, model_version, latency_ms, correlation_id).
     Outputs: None. With run=None, or no rows, nothing happens.
     Why:     monitoring: the fallback rate and the recommendations over time show when a retrain is due; one table
              per batch keeps the number of W&B calls small.

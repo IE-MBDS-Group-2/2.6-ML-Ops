@@ -511,8 +511,10 @@ Branch rules: `dev` and `main` require a reviewed pull request and the `lint-and
 ## Monitoring
 The live service sends its answers to Weights & Biases so the team can see when the model stops helping.
 
-- **What is logged:** for each `/predict` answer, `as_of`, `recommendation`, `probability`, `fallback`, `model_version` and the latency in ms. The API keeps the last `api.monitoring_batch_size` answers (20) in memory and logs them as one table (`serve/predictions`) under a W&B run with job type `serve`. The last partial batch is sent when the service shuts down.
-- **What is not logged:** the request itself. Positions, prices and `portfolio_id` never leave the service, and the log has one line per request (as_of, recommendation, fallback, latency). No personal data is involved: the inputs are ETF prices and portfolio weights.
+- **What is logged:** for each `/predict` answer, `as_of`, `recommendation`, `probability`, `fallback`, `model_version`, the latency in ms and the `correlation_id`. The API keeps the last `api.monitoring_batch_size` answers (20) in memory and logs them as one table (`serve/predictions`) under a W&B run with job type `serve`. The last partial batch is sent when the service shuts down.
+- **What is not logged:** the request itself. Positions, prices and `portfolio_id` never leave the service, and the log has one line per request (as_of, recommendation, fallback, latency, correlation ID) plus one access line (method, path, status, `latency_s`, correlation ID). No personal data is involved: the inputs are ETF prices and portfolio weights.
+- **Tracing one request:** every response carries an `x-correlation-id` header. Send your own (1 to 64 letters, digits, dots, dashes or underscores) or the API makes one. The same ID is in the server log lines and in the `correlation_id` column of the W&B `serve/predictions` table, so one answer can be followed across all three. Try it: send 20 requests from `/docs`, copy the header from the last response, then find it in the newest `serve` run's table in W&B and in the container log on the host (`docker logs`, search the ID).
+- **Lineage:** every W&B run (train, serve, monitor) has a `lineage` section in its config: `git_commit`, `raw_data_path` and `raw_data_md5`. The md5 is the same fingerprint DVC writes in `data/raw/prices.csv.dvc`, so W&B alone answers "which code and which data made this model": open the model artifact, then its run, then Overview > Config, and compare the md5 with the `.dvc` file at that commit on GitHub. Inside the serving image there is no git checkout, so `git_commit` is the release commit baked in (`APP_COMMIT`) and `raw_data_md5` is empty (the image carries no training data).
 - **Never breaks serving:** with `WANDB_MODE=disabled` or `tracking.enabled: false` nothing is kept or sent. If W&B cannot be reached, at start-up or later, the error is logged and the request still gets its answer.
 - **Weekly monitoring run:** `python -m scripts.monitor_report`, once a week after Friday's close. It writes `reports/monitoring.json` and, with tracking on, logs a W&B run of job type `monitor` with two charts, each with its retrain limit drawn in: the fallback rate per week (from the `serve/predictions` tables) and the input drift per week. W&B view: [etf-rebalancing project](https://wandb.ai/ie-mbds-group-2/etf-rebalancing), runs of job type `monitor`. With W&B off, pass `--answers <csv>` (columns `as_of`, `fallback`) to measure the fallback rate from a file.
 - Monitoring view in Weights & Biases: https://wandb.ai/ie-mbds-group-2/etf-rebalancing/runs/f80resps (weekly drift PSI and fallback rate, with the retrain limits drawn in).
@@ -550,7 +552,7 @@ A release is a GitHub Release on a tag from `main`. A guard (`release-guard.yml`
 
 | Tag | Date | What changed | Rollback target and reason |
 | --- | --- | --- | --- |
-| v1.2.4 (to come) | to come | Documentation only: rollback log, live latency, business video link | v1.2.3, if the docs release misbehaves (same code and model) |
+| v1.2.4 (to come) | to come | Correlation ID on every response (header, server log, W&B row); lineage (git commit, raw data md5) in every W&B run config; rollback log, live latency, business video link | v1.2.3, if the docs release misbehaves (same code and model) |
 | v1.2.3 | 2026-12-02 | Pilot A (D22): the model de-risks to an approved defensive mix, the `prod` model is baked into the image and named in `/health`, data and pipeline versioned with DVC on DagsHub | v1.1.0-rc1 (today's rule; v1.0.x to v1.1.1 have no image), if the live checks fail or the pilot model misbehaves; run `deploy.yml` from the v1.1.0-rc1 tag (the image must exist in GHCR) |
 | v1.2.2 | 2026-12-02 | v1.2.1's code, released after `prod` moved to `rebalance-model:v0` | Its deploy stopped at the pre-push smoke test: the pilot model answered 2.0 (defensive), which the check did not yet allow. Nothing was pushed; live stayed on v1.2.1. Fixed in v1.2.3 |
 | v1.2.1 | 2026-12-02 | Pilot A code, DVC, release fixes, 422 contract, pre-push smoke test | Live, serving today's rule: no version had the `prod` alias at release time. Rollback target: v1.1.0-rc1 |
@@ -582,8 +584,11 @@ All notable changes, one entry per tag, in the [Keep a Changelog](https://keepac
 - Nothing yet.
 
 ### [1.2.4] - to come
-Documentation only; no code, config or data change, so `dvc.lock` is unchanged.
+Tracing and lineage; same model (`rebalance-model:v0`, alias `prod`) and same data, so `dvc.lock` is unchanged.
 #### Added
+- API: an `x-correlation-id` header on every response (the caller's own, or a new one), logged with status and latency on the server and stored in each W&B monitoring row.
+- W&B: a `lineage` section (`git_commit`, `raw_data_path`, `raw_data_md5`) in every run's config.
+- `.dvc/config.local.example`, the DagsHub credential template.
 - README: the rollback log (rollback to v1.1.0-rc1 and roll forward to v1.2.3), the live latency in the model card, and the business video link.
 
 ### [1.2.3] - 2026-12-02
