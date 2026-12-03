@@ -1,5 +1,6 @@
 """Tests for src/tracking.py: W&B runs, metrics, artifacts and model download, all offline with fakes."""
 
+import hashlib
 from unittest.mock import MagicMock
 
 import pandas as pd
@@ -77,10 +78,41 @@ def test_unit_start_run_passes_project_entity_and_config(monkeypatch):
         group="test-group",
         tags=["test"],
         job_type="train",
-        config=cfg,
+        config={**cfg, "lineage": tracking.lineage(cfg, _env("offline"))},
         mode="offline",
     )
     assert run is fake_wandb.init.return_value
+
+
+@pytest.fixture
+def no_git(monkeypatch):
+    """git is not available (as in the serving image), so lineage falls back to APP_COMMIT."""
+    def fail(*_args, **_kwargs):
+        raise FileNotFoundError("git")
+    monkeypatch.setattr(tracking.subprocess, "run", fail)
+
+
+def test_unit_lineage_records_commit_and_the_dvc_md5_of_the_raw_data(tmp_path, no_git):
+    raw = tmp_path / "data" / "raw" / "prices.csv"
+    raw.parent.mkdir(parents=True)
+    raw.write_bytes(b"date,ticker,close,volume\n")
+    cfg = {"paths": {"raw_data": "data/raw/prices.csv"}}
+    record = tracking.lineage(cfg, {"APP_COMMIT": "abc123"}, root=tmp_path)
+    assert record["raw_data_path"] == "data/raw/prices.csv"
+    assert record["raw_data_md5"] == hashlib.md5(raw.read_bytes()).hexdigest()
+    assert record["git_commit"] == "abc123"          # no git: the commit baked into the image
+
+
+def test_unit_lineage_without_raw_data_or_git_still_answers(tmp_path, no_git):
+    record = tracking.lineage({}, {}, root=tmp_path)
+    assert record == {"git_commit": "unknown", "raw_data_path": None, "raw_data_md5": None}
+    cfg = {"paths": {"raw_data": "missing.csv"}}
+    assert tracking.lineage(cfg, {}, root=tmp_path)["raw_data_md5"] is None
+
+
+def test_unit_git_commit_reads_the_checkout():
+    commit = tracking.git_commit({"APP_COMMIT": "fallback"})
+    assert commit == "fallback" or len(commit) == 40
 
 
 def test_unit_start_run_logs_in_with_the_key_from_env(monkeypatch):

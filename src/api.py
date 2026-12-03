@@ -19,21 +19,25 @@ Why it matters
   logged, never raised, so monitoring can never break serving
 - Wrong input is the client's to fix: 422 for a field that breaks the request model (with the allowed values),
   422 with the pipeline's own message for data the pipeline cannot use; payloads are never logged
+- Tracing: every response carries an x-correlation-id header (the caller's own, or a new one); the same ID is in
+  the server log line and in the W&B monitoring row, so one request can be followed across all three
 
 Tests     tests/test_api.py
 """
 
 import logging
+import re
 import threading
 import time
-from collections.abc import AsyncIterator
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import date
 from enum import Enum
 from pathlib import Path
 
 import pandas as pd
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from pydantic import (BaseModel, ConfigDict, Field, create_model,
                       model_validator)
 from sklearn.pipeline import Pipeline
@@ -51,6 +55,9 @@ POLICY_MODEL, POLICY_RULE = "model", "rule"
 SMART = "smart"                # the rebalancing method where the model decides
 NO_MODEL_REASON = "No compatible approved model is available, so today's rule decides."
 MS_PER_SECOND = 1000
+CORRELATION_HEADER = "x-correlation-id"
+# A caller's ID is reused only when it is short and plain, so it cannot inject text into the logs.
+CORRELATION_PATTERN = re.compile(r"[A-Za-z0-9._-]{1,64}")
 
 
 def _choices(name: str, values: list[str] | tuple[str, ...]) -> type[Enum]:
@@ -304,6 +311,37 @@ async def lifespan(application: FastAPI) -> AsyncIterator[None]:
 app = FastAPI(title="ETF rebalancing advisor", version=config.ENV_DEFAULTS["APP_VERSION"], lifespan=lifespan)
 
 
+def correlation_id(incoming: str | None) -> str:
+    """The ID that ties one request together in the response, the server log and the W&B monitoring row.
+
+    Inputs:  incoming, the caller's x-correlation-id header, or None.
+    Outputs: the caller's ID when it is 1 to 64 letters, digits, dots, dashes or underscores; else a new uuid4 hex.
+    Why:     a caller can follow its own request through our logs, and an unsafe value never reaches a log line.
+    """
+    if incoming and CORRELATION_PATTERN.fullmatch(incoming):
+        return incoming
+    return uuid.uuid4().hex
+
+
+@app.middleware("http")
+async def add_correlation_id(http_request: Request,
+                             call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+    """Give every request a correlation ID, log its status and latency, and return the ID as a header.
+
+    Inputs:  http_request, the incoming request; call_next, the rest of the app.
+    Outputs: the response, with the x-correlation-id header set (also on 422 answers).
+    Why:     one ID found in the response, the server log and W&B traces a single answer end to end.
+    """
+    request_id = correlation_id(http_request.headers.get(CORRELATION_HEADER))
+    http_request.state.correlation_id = request_id
+    started = time.perf_counter()
+    response = await call_next(http_request)
+    response.headers[CORRELATION_HEADER] = request_id
+    logger.info("Request %s %s status=%d latency_s=%.3f correlation_id=%s", http_request.method,
+                http_request.url.path, response.status_code, time.perf_counter() - started, request_id)
+    return response
+
+
 def _positions_frame(body: PredictRequest, cfg: dict) -> pd.DataFrame:
     """The request's positions as a table with the positions column names from config.yaml.
 
@@ -478,21 +516,23 @@ def predict(body: PredictRequest, http_request: Request) -> PredictResponse:
 
     Inputs:  body, the validated request; http_request, the request, used to reach the model and the monitor.
     Outputs: PredictResponse; one monitoring row (as_of, recommendation, probability, fallback, model_version,
-             latency_ms) is recorded.
+             latency_ms, correlation_id) is recorded.
     Why:     the route only times the call, turns a pipeline error into a 422 and records the answer; the logic
              lives in recommend.
     """
     started = time.perf_counter()
     state = http_request.app.state
+    request_id = http_request.state.correlation_id
     try:
         answer = recommend(body, state.model, state.model_version, CFG)
     except ValueError as error:
-        logger.warning("Predict rejected for as_of %s: %s", body.as_of, error)
+        logger.warning("Predict rejected for as_of %s (correlation_id=%s): %s", body.as_of, request_id, error)
         raise HTTPException(status_code=422, detail=str(error)) from error
     latency_ms = (time.perf_counter() - started) * MS_PER_SECOND
-    logger.info("Predict as_of %s: recommendation %.1f, fallback %s, latency %.1f ms",
-                answer.as_of, answer.recommendation, answer.fallback, latency_ms)
+    logger.info("Predict as_of %s: recommendation %.1f, fallback %s, latency %.1f ms, correlation_id=%s",
+                answer.as_of, answer.recommendation, answer.fallback, latency_ms, request_id)
     state.monitor.record({"as_of": str(answer.as_of), "recommendation": answer.recommendation,
                           "probability": answer.probability, "fallback": answer.fallback,
-                          "model_version": answer.model_version, "latency_ms": latency_ms})
+                          "model_version": answer.model_version, "latency_ms": latency_ms,
+                          "correlation_id": request_id})
     return answer
